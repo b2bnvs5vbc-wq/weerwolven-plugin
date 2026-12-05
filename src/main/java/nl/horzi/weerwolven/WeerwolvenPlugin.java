@@ -656,7 +656,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 "Spelers krijgen een rol. 's Nachts voeren rollen hun actie uit."));
         gui.setItem(13, createItem(Material.OAK_SIGN, ChatColor.YELLOW + "2. Overleg & Stemmen",
                 "Overdag wordt overlegd en gestemd met /ww stem <naam> of /ww skip."));
-        gui.setItem(16, createItem(Material.SPECTATOR_MENU, ChatColor.GRAY + "3. Uitschakeling & Winst",
+        gui.setItem(16, createItem(Material.COMPASS, ChatColor.GRAY + "3. Uitschakeling & Winst",
                 "Uitgeschakelde spelers worden spectator en praten niet meer mee."));
         p.openInventory(gui);
     }
