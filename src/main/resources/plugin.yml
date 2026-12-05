@@ -1,0 +1,9 @@
+name: Weerwolven
+version: 1.1.0
+main: nl.horzi.weerwolven.WeerwolvenPlugin
+api-version: '1.20'
+author: Horzi
+commands:
+  ww:
+    description: Hoofdcommando voor Weerwolven
+    usage: /ww <start|stem|skip|help|gui|genees|raaf|oma|bouw|bijt|saboteer|koppel|fase>
