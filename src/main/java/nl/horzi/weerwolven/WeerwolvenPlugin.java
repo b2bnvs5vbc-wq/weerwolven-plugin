@@ -615,60 +615,17 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         }
     }
 
-    private void openMainGUI(Player p) {
-        Inventory gui = Bukkit.createInventory(null, 27, "Weerwolven - Menu");
-        gui.setItem(11, createItem(Material.BOOK, ChatColor.GOLD + "Rollen Uitleg",
-                "Bekijk alle 14 rollen en hun krachten."));
-        gui.setItem(13, createItem(Material.WRITTEN_BOOK, ChatColor.YELLOW + "Hoe Moet Je Stemmen?",
-                "Uitleg over /ww stem <naam>, het boekje en /ww skip."));
-        gui.setItem(15, createItem(Material.CLOCK, ChatColor.AQUA + "Spelverloop",
-                "Uitleg over nacht, dag, stemmen, doden en winnen."));
-        p.openInventory(gui);
-    }
-
-    private void openRolesGUI(Player p) {
-        Inventory gui = Bukkit.createInventory(null, 27, "Weerwolven - Rollen Uitleg");
-        int slot = 0;
-        for (Role role : Role.values()) {
-            if (slot >= 27) break;
-            ChatColor color = role.getTeam().startsWith("Goed") ? ChatColor.GREEN
-                    : (role.getTeam().equals("Slecht") ? ChatColor.RED : ChatColor.GOLD);
-            gui.setItem(slot++, createItem(Material.PAPER, color + role.getName(),
-                    "Team: " + role.getTeam(), role.getDescription()));
-        }
-        p.openInventory(gui);
-    }
-
-    private void openVotingGuideGUI(Player p) {
-        Inventory gui = Bukkit.createInventory(null, 27, "Weerwolven - Hoe Stemmen?");
-        gui.setItem(11, createItem(Material.WRITTEN_BOOK, ChatColor.GREEN + "Stemmen met /ww stem <naam>",
-                "Typ /ww stem <naam> om te stemmen.",
-                "Je ontvangt direct een boekje met je stem erin."));
-        gui.setItem(15, createItem(Material.BARRIER, ChatColor.RED + "Overslaan met /ww skip",
-                "Typ /ww skip als je deze ronde wilt overslaan.",
-                "Gesaboteerde spelers kunnen niet stemmen."));
-        p.openInventory(gui);
-    }
-
-    private void openGameFlowGUI(Player p) {
-        Inventory gui = Bukkit.createInventory(null, 27, "Weerwolven - Spelverloop");
-        gui.setItem(10, createItem(Material.ENDER_PEARL, ChatColor.DARK_PURPLE + "1. Rollen & Nacht",
-                "Spelers krijgen een rol. 's Nachts voeren rollen hun actie uit."));
-        gui.setItem(13, createItem(Material.OAK_SIGN, ChatColor.YELLOW + "2. Overleg & Stemmen",
-                "Overdag wordt overlegd en gestemd met /ww stem <naam> of /ww skip."));
-        gui.setItem(16, createItem(Material.COMPASS, ChatColor.GRAY + "3. Uitschakeling & Winst",
-                "Uitgeschakelde spelers worden spectator en praten niet meer mee."));
-        p.openInventory(gui);
-    }
-
-    private ItemStack createItem(Material material, String title, String... lines) {
+    private ItemStack createStyledItem(Material material, int customModelData, String title, String... lines) {
         ItemStack item = new ItemStack(material);
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
             meta.setDisplayName(title);
+            if (customModelData > 0) {
+                meta.setCustomModelData(customModelData);
+            }
             List<String> lore = new ArrayList<>();
             for (String line : lines) {
-                lore.add(ChatColor.GRAY + line);
+                lore.add(line);
             }
             meta.setLore(lore);
             item.setItemMeta(meta);
@@ -676,21 +633,156 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         return item;
     }
 
+    private void openMainGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 27, ChatColor.DARK_GRAY + "Weerwolven - Menu");
+
+        ItemStack filler = createStyledItem(Material.GRAY_STAINED_GLASS_PANE, 0, " ");
+        ItemStack border = createStyledItem(Material.BLACK_STAINED_GLASS_PANE, 0, " ");
+
+        for (int i = 0; i < 27; i++) {
+            gui.setItem(i, filler);
+        }
+        gui.setItem(0, border);
+        gui.setItem(8, border);
+        gui.setItem(18, border);
+        gui.setItem(26, border);
+
+        gui.setItem(11, createStyledItem(Material.CLOCK, 1001,
+                ChatColor.GOLD + "" + ChatColor.BOLD + "Spelverloop",
+                ChatColor.GRAY + "Hoe werken Dag, Nacht, stemmen",
+                ChatColor.GRAY + "en winstvoorwaarden?",
+                ChatColor.YELLOW + "Klik om te openen"));
+
+        gui.setItem(13, createStyledItem(Material.BONE, 1002,
+                ChatColor.RED + "" + ChatColor.BOLD + "Stemmen",
+                ChatColor.GRAY + "Stem met /ww stem <speler> of",
+                ChatColor.GRAY + "sla over met /ww skip.",
+                ChatColor.YELLOW + "Klik om te openen"));
+
+        gui.setItem(15, createStyledItem(Material.BOOK, 1003,
+                ChatColor.GREEN + "" + ChatColor.BOLD + "Rollen",
+                ChatColor.GRAY + "Bekijk alle 14 rollen, teams",
+                ChatColor.GRAY + "en speciale krachten.",
+                ChatColor.YELLOW + "Klik om te openen"));
+
+        gui.setItem(22, createStyledItem(Material.BARRIER, 1004,
+                ChatColor.RED + "Sluiten",
+                ChatColor.GRAY + "Sluit dit menu"));
+
+        p.openInventory(gui);
+    }
+
+    private void openRolesGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_GRAY + "Weerwolven - Rollen");
+
+        ItemStack filler = createStyledItem(Material.GRAY_STAINED_GLASS_PANE, 0, " ");
+        for (int i = 0; i < 36; i++) {
+            gui.setItem(i, filler);
+        }
+
+        int slot = 0;
+        for (Role role : Role.values()) {
+            if (slot >= 27) break;
+            ChatColor color = role.getTeam().startsWith("Goed") ? ChatColor.GREEN
+                    : (role.getTeam().equals("Slecht") ? ChatColor.RED : ChatColor.GOLD);
+
+            gui.setItem(slot++, createStyledItem(Material.PAPER, 2000 + slot,
+                    color + "" + ChatColor.BOLD + role.getName(),
+                    ChatColor.GRAY + "Team: " + color + role.getTeam(),
+                    ChatColor.WHITE + role.getDescription()));
+        }
+
+        gui.setItem(31, createStyledItem(Material.ARROW, 1005,
+                ChatColor.YELLOW + "Terug naar Menu",
+                ChatColor.GRAY + "Ga terug naar het hoofdmenu"));
+
+        p.openInventory(gui);
+    }
+
+    private void openVotingGuideGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 27, ChatColor.DARK_GRAY + "Weerwolven - Stemmen");
+
+        ItemStack filler = createStyledItem(Material.GRAY_STAINED_GLASS_PANE, 0, " ");
+        for (int i = 0; i < 27; i++) {
+            gui.setItem(i, filler);
+        }
+
+        gui.setItem(11, createStyledItem(Material.WRITTEN_BOOK, 1006,
+                ChatColor.GREEN + "Stemmen met /ww stem <naam>",
+                ChatColor.GRAY + "Breng overdag je stem uit op een speler.",
+                ChatColor.GRAY + "Je krijgt direct een boekje ter bevestiging."));
+
+        gui.setItem(15, createStyledItem(Material.REDSTONE_TORCH, 1007,
+                ChatColor.RED + "Overslaan met /ww skip",
+                ChatColor.GRAY + "Gebruik /ww skip als je niemand wilt wegstemmen.",
+                ChatColor.GRAY + "Gesaboteerde spelers kunnen niet stemmen."));
+
+        gui.setItem(22, createStyledItem(Material.ARROW, 1005,
+                ChatColor.YELLOW + "Terug naar Menu",
+                ChatColor.GRAY + "Ga terug naar het hoofdmenu"));
+
+        p.openInventory(gui);
+    }
+
+    private void openGameFlowGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 27, ChatColor.DARK_GRAY + "Weerwolven - Spelverloop");
+
+        ItemStack filler = createStyledItem(Material.GRAY_STAINED_GLASS_PANE, 0, " ");
+        for (int i = 0; i < 27; i++) {
+            gui.setItem(i, filler);
+        }
+
+        gui.setItem(10, createStyledItem(Material.ENDER_PEARL, 1008,
+                ChatColor.DARK_PURPLE + "1. Rollen & Nacht",
+                ChatColor.GRAY + "Iedereen krijgt een rol. 's Nachts",
+                ChatColor.GRAY + "voeren rollen hun nachtacties uit."));
+
+        gui.setItem(13, createStyledItem(Material.OAK_SIGN, 1009,
+                ChatColor.YELLOW + "2. Overleg & Stemmen",
+                ChatColor.GRAY + "Overdag overleg je en stem je met",
+                ChatColor.GRAY + "/ww stem <naam> of /ww skip."));
+
+        gui.setItem(16, createStyledItem(Material.COMPASS, 1010,
+                ChatColor.GRAY + "3. Uitschakeling & Winst",
+                ChatColor.GRAY + "Uitgeschakelde spelers worden spectator",
+                ChatColor.GRAY + "en kunnen niet meer met levenden chatten."));
+
+        gui.setItem(22, createStyledItem(Material.ARROW, 1005,
+                ChatColor.YELLOW + "Terug naar Menu",
+                ChatColor.GRAY + "Ga terug naar het hoofdmenu"));
+
+        p.openInventory(gui);
+    }
+
     @EventHandler
     public void onInventoryClick(InventoryClickEvent event) {
-        String title = event.getView().getTitle();
+        String title = ChatColor.stripColor(event.getView().getTitle());
         if (!title.startsWith("Weerwolven - ")) return;
 
         event.setCancelled(true);
         if (!(event.getWhoClicked() instanceof Player p)) return;
+
         ItemStack clicked = event.getCurrentItem();
         if (clicked == null || !clicked.hasItemMeta() || !clicked.getItemMeta().hasDisplayName()) return;
 
         String plainName = ChatColor.stripColor(clicked.getItemMeta().getDisplayName());
+
+        if (plainName.equals("Sluiten")) {
+            p.closeInventory();
+            return;
+        }
+
+        if (plainName.equals("Terug naar Menu")) {
+            openMainGUI(p);
+            return;
+        }
+
         if (title.equals("Weerwolven - Menu")) {
-            if (plainName.equals("Rollen Uitleg")) openRolesGUI(p);
-            else if (plainName.equals("Hoe Moet Je Stemmen?")) openVotingGuideGUI(p);
-            else if (plainName.equals("Spelverloop")) openGameFlowGUI(p);
+            switch (plainName) {
+                case "Spelverloop" -> openGameFlowGUI(p);
+                case "Stemmen" -> openVotingGuideGUI(p);
+                case "Rollen" -> openRolesGUI(p);
+            }
         }
     }
 
