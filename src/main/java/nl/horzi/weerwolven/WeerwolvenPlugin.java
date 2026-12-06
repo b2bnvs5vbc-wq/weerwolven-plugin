@@ -707,7 +707,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         Bukkit.broadcastMessage(ChatColor.AQUA + "ga naar de rechtbank toe");
         showTitleAndActionBar(
                 ChatColor.AQUA + accusedDisplayName,
-                ChatColor.WHITE + highestVotes + " stemmen",
+                ChatColor.WHITE + "" + highestVotes + " stemmen",
                 ChatColor.AQUA + "Meeste stemmen: " + accusedDisplayName + " - ga naar de rechtbank toe"
         );
 
