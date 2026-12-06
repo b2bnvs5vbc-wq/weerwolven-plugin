@@ -73,7 +73,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     public enum Stage {
         GEEN("Geen"),
         NACHT("Nacht"),
-        DAG_STEMMEN("Dag & Stemmen"),
+        DAG_OVERLEG("Dag - Overleg"),
+        DAG_STEMMEN("Dag - Stemmen"),
         TERUG_NAAR_HUIS("Terug naar Huis"),
         STEMBUS_WACHT("Stembus Wacht"),
         RECHTBANK_SPEECH("Rechtbank Speech"),
@@ -89,12 +90,12 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     }
 
     public enum Role {
-        DORPELING("Dorpeling", TeamType.GOED, "Standaard rol. Zoek de weerwolven en stem overdag."),
+        DORPELING("Dorpeling", TeamType.GOED, "Standaard rol. Zoek de weerwolven en stem in de stemfase."),
         DOKTER("Dokter", TeamType.GOED, "Kan 1x per spel een dode speler genezen (/ww genees <speler>)."),
         BURGEMEESTER("Burgemeester", TeamType.GOED, "Heeft dubbel stemgewicht en beslist bij gelijkspel."),
         RAAF("Raaf", TeamType.GOED, "Kiest een speler (/ww raaf <speler>) die +2 extra stemmen tegen krijgt."),
         OMA("Oma", TeamType.GOED, "Bezoekt 's nachts iemand (/ww oma <speler>). Wolf bezoeken = dood."),
-        NAR("Nar", TeamType.GOED, "Wil overdag worden weggestemd om zelf direct te winnen."),
+        NAR("Nar", TeamType.GOED, "Wil bij een stemming worden weggestemd om zelf direct te winnen."),
         BUILDER("Builder", TeamType.GOED, "Beschermt een speler (/ww bouw <speler>) tegen 1 aanval."),
 
         WEERWOLF("Weerwolf", TeamType.SLECHT, "Doodt 's nachts stiekem met /ww kill <naam>."),
@@ -122,7 +123,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     }
 
     private static final int NACHT_SECONDEN = 180;
-    private static final int DAG_SECONDEN = 420;
+    private static final int DAG_OVERLEG_SECONDEN = 240;
+    private static final int DAG_STEMMEN_SECONDEN = 180;
     private static final int TERUG_NAAR_HUIS_SECONDEN = 30;
     private static final int STEMBUS_WACHT_SECONDEN = 30;
     private static final int RECHTBANK_SPEECH_SECONDEN = 180;
@@ -209,7 +211,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         p.sendMessage(ChatColor.AQUA + "/ww spelers " + ChatColor.WHITE + "- Bekijk deelnemers en hun kleur");
         p.sendMessage(ChatColor.AQUA + "/ww start " + ChatColor.WHITE + "- Start een potje met rollen & kleuren");
         p.sendMessage(ChatColor.AQUA + "/ww stop " + ChatColor.WHITE + "- Stop het actieve potje");
-        p.sendMessage(ChatColor.AQUA + "/ww stem <speler> " + ChatColor.WHITE + "- Breng overdag je stem uit");
+        p.sendMessage(ChatColor.AQUA + "/ww stem <speler> " + ChatColor.WHITE + "- Breng tijdens de stemfase je stem uit");
         p.sendMessage(ChatColor.AQUA + "/ww skip " + ChatColor.WHITE + "- Sla je stem over");
         p.sendMessage(ChatColor.AQUA + "/ww kill <speler> " + ChatColor.GRAY + "(Weerwolven - stiekem vermoorden)");
         p.sendMessage(ChatColor.AQUA + "/ww genees <speler> " + ChatColor.GRAY + "(Dokter)");
@@ -407,7 +409,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
     private boolean checkCanVote(Player p) {
         if (!gameActive || currentStage != Stage.DAG_STEMMEN) {
-            p.sendMessage(ChatColor.RED + "Stemmen kan alleen overdag.");
+            p.sendMessage(ChatColor.RED + "Stemmen met /ww stem kan alleen tijdens de stemfase van de dag.");
             return false;
         }
         if (!alivePlayers.contains(p.getUniqueId()) || nightKilledPlayers.contains(p.getUniqueId())) return false;
@@ -557,9 +559,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         startTimer();
     }
 
-    private void switchToDayVoting() {
-        currentStage = Stage.DAG_STEMMEN;
-        secondsLeft = DAG_SECONDEN;
+    private void switchToDayDiscussion() {
+        currentStage = Stage.DAG_OVERLEG;
+        secondsLeft = DAG_OVERLEG_SECONDEN;
         votes.clear();
         skippedVotes.clear();
 
@@ -568,8 +570,12 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             if (p != null) p.getWorld().setTime(1000L);
         }
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " (7 min) ===");
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Overleg en stem met /ww stem <naam> of /ww skip.");
+        Bukkit.broadcastMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " - OVERLEG (4 min) ===");
+        Bukkit.broadcastMessage(ChatColor.AQUA + "Het is dag, kom uit je huis en ga overleggen met andere spelers.");
+
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            p.sendTitle(ChatColor.AQUA + "Het is dag!", ChatColor.WHITE + "Kom uit je huis en ga overleggen met andere spelers", 10, 60, 15);
+        }
 
         for (UUID id : alivePlayers) {
             if (playerRoles.get(id) == Role.PRAATWOLF) {
@@ -580,6 +586,23 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                     p.sendMessage(ChatColor.AQUA + "gebruik je woord: " + ChatColor.WHITE + ChatColor.BOLD + word);
                 }
             }
+        }
+
+        startTimer();
+    }
+
+    private void switchToDayVoting() {
+        currentStage = Stage.DAG_STEMMEN;
+        secondsLeft = DAG_STEMMEN_SECONDEN;
+        votes.clear();
+        skippedVotes.clear();
+
+        Bukkit.broadcastMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " - STEMMEN (3 min) ===");
+        Bukkit.broadcastMessage(ChatColor.AQUA + "Ga allemaal naar het kampvuur toe");
+        Bukkit.broadcastMessage(ChatColor.AQUA + "Stem daar met /ww stem <naam> of /ww skip.");
+
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            p.sendTitle(ChatColor.AQUA + "Ga allemaal naar het kampvuur toe", ChatColor.WHITE + "Stem met /ww stem <naam> of /ww skip", 10, 60, 15);
         }
 
         startTimer();
@@ -716,7 +739,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             if (secondsLeft <= 0) {
                 stopCycleTask();
                 switch (currentStage) {
-                    case NACHT -> switchToDayVoting();
+                    case NACHT -> switchToDayDiscussion();
+                    case DAG_OVERLEG -> switchToDayVoting();
                     case DAG_STEMMEN -> startBallotWait();
                     case STEMBUS_WACHT -> finishBallotWaitAndEnterCourt();
                     case RECHTBANK_SPEECH -> startVerdictVoting();
@@ -825,7 +849,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         return item;
     }
 
-    private ItemStack createPlayerHeadItem(UUID uuid, String name, PlayerColor color, Role role, boolean isAlive) {
+    private ItemStack createPlayerHeadItem(UUID uuid, String name, PlayerColor color) {
         ItemStack skull = new ItemStack(Material.PLAYER_HEAD);
         SkullMeta meta = (SkullMeta) skull.getItemMeta();
         if (meta != null) {
@@ -838,14 +862,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
             ChatColor c = color != null ? color.getChatColor() : ChatColor.AQUA;
             String colorLabel = color != null ? color.getDisplayName() : "Geen kleur";
-            String roleLabel = role != null ? role.getName() : "Onbekend";
-            String statusLabel = isAlive ? ChatColor.GREEN + "Levend" : ChatColor.RED + "Spectator / Uitgeschakeld";
 
             meta.setDisplayName(c + "" + ChatColor.BOLD + name);
             meta.setLore(List.of(
-                    ChatColor.GRAY + "Kleur: " + c + colorLabel,
-                    ChatColor.GRAY + "Rol: " + ChatColor.WHITE + roleLabel,
-                    ChatColor.GRAY + "Status: " + statusLabel
+                    ChatColor.GRAY + "Kleur: " + c + colorLabel
             ));
             skull.setItemMeta(meta);
         }
@@ -869,11 +889,13 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
         gui.setItem(10, createStyledItem(Material.CLOCK, 1001,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "Spelverloop",
-                ChatColor.GRAY + "Nacht, Terug naar Huis, Dag, Rechtbank."));
+                ChatColor.GRAY + "Nacht (3m), Dag (4m overleg + 3m stemmen),",
+                ChatColor.GRAY + "Rechtbank en Terug naar Huis (30s)."));
 
         gui.setItem(12, createStyledItem(Material.WRITTEN_BOOK, 1002,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "Stemmen",
-                ChatColor.GRAY + "Stem via /ww stem <naam> of /ww skip."));
+                ChatColor.GRAY + "Stem bij het kampvuur met /ww stem <naam>",
+                ChatColor.GRAY + "of sla over met /ww skip."));
 
         gui.setItem(14, createStyledItem(Material.PLAYER_HEAD, 1012,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "Deelnemers",
@@ -884,6 +906,77 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 ChatColor.GRAY + "Emerald = Goed | Redstone = Slecht | Copper = Neutraal"));
 
         gui.setItem(22, createStyledItem(Material.BARRIER, 1004, ChatColor.RED + "Sluiten"));
+
+        p.openInventory(gui);
+    }
+
+    private void openGameFlowGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 27, ChatColor.DARK_AQUA + "STAFF VS WOLVEN - Spelverloop");
+        fillLightBlueBackground(gui, 27);
+
+        gui.setItem(10, createStyledItem(Material.BLUE_CANDLE, 1008,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "1. Nacht (3m) & Terug naar Huis (30s)",
+                ChatColor.GRAY + "Wolven kunnen stiekem /ww kill <naam> doen.",
+                ChatColor.GRAY + "Daarna 30s terug naar huis."));
+
+        gui.setItem(13, createStyledItem(Material.SUNFLOWER, 1009,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "2. Dag: Overleg (4m) & Kampvuur Stemmen (3m)",
+                ChatColor.GRAY + "Eerst 4m overleggen, daarna naar het kampvuur",
+                ChatColor.GRAY + "en 3m stemmen met /ww stem of /ww skip."));
+
+        gui.setItem(16, createStyledItem(Material.ANVIL, 1010,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "3. Stembus (30s), Rechtbank (3m) & Verdict",
+                ChatColor.GRAY + "Na 30s volgt wie de meeste stemmen heeft +",
+                ChatColor.GRAY + "'ga naar de rechtbank toe', 3m speech en menu."));
+
+        gui.setItem(22, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Menu"));
+
+        p.openInventory(gui);
+    }
+
+    private void openVotingGuideGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 27, ChatColor.DARK_AQUA + "STAFF VS WOLVEN - Stemmen");
+        fillLightBlueBackground(gui, 27);
+
+        gui.setItem(11, createStyledItem(Material.WRITTEN_BOOK, 1006,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Stemmen bij het kampvuur",
+                ChatColor.GRAY + "Ga naar het kampvuur en gebruik /ww stem <naam>",
+                ChatColor.GRAY + "om je stembriefje in de stembus te doen."));
+
+        gui.setItem(15, createStyledItem(Material.LIGHT_BLUE_DYE, 1007,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Overslaan met /ww skip",
+                ChatColor.GRAY + "Gebruik /ww skip als je niemand wilt nomineren.",
+                ChatColor.GRAY + "Na alle stemmen volgt 30s wachten en de rechtbank."));
+
+        gui.setItem(22, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Menu"));
+
+        p.openInventory(gui);
+    }
+
+    private void openRolesGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_AQUA + "STAFF VS WOLVEN - Rollen");
+        fillLightBlueBackground(gui, 36);
+
+        int[] roleSlots = {
+                10, 11, 12, 13, 14, 15, 16,
+                19, 20, 21, 22, 23, 24, 25
+        };
+
+        Role[] roles = Role.values();
+        for (int i = 0; i < roles.length && i < roleSlots.length; i++) {
+            Role role = roles[i];
+            TeamType team = role.getTeam();
+
+            gui.setItem(roleSlots[i], createStyledItem(
+                    team.getGuiMaterial(),
+                    2000 + i,
+                    team.getColor() + "" + ChatColor.BOLD + role.getName(),
+                    ChatColor.GRAY + "Team: " + team.getColor() + team.getLabel(),
+                    ChatColor.WHITE + role.getDescription()
+            ));
+        }
+
+        gui.setItem(31, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Menu"));
 
         p.openInventory(gui);
     }
@@ -905,10 +998,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             if (playerName == null) playerName = "Speler";
 
             PlayerColor color = playerColors.get(uuid);
-            Role role = playerRoles.get(uuid);
-            boolean isAlive = alivePlayers.contains(uuid) && !nightKilledPlayers.contains(uuid);
-
-            gui.setItem(slots[index++], createPlayerHeadItem(uuid, playerName, color, role, isAlive));
+            gui.setItem(slots[index++], createPlayerHeadItem(uuid, playerName, color));
         }
 
         gui.setItem(31, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Menu"));
@@ -925,10 +1015,11 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
         gui.setItem(10, createStyledItem(Material.BLUE_CANDLE, 2001, ChatColor.AQUA + "Start Nacht (3m)"));
         gui.setItem(11, createStyledItem(Material.OAK_DOOR, 2003, ChatColor.AQUA + "Start Terug naar Huis (30s)"));
-        gui.setItem(12, createStyledItem(Material.SUNFLOWER, 2002, ChatColor.AQUA + "Start Dag & Stemmen (7m)"));
-        gui.setItem(13, createStyledItem(Material.BELL, 2004, ChatColor.AQUA + "Start Stembus (30s)"));
-        gui.setItem(14, createStyledItem(Material.ANVIL, 2005, ChatColor.AQUA + "Start Rechtbank Speech (3m)"));
-        gui.setItem(15, createStyledItem(Material.EMERALD_BLOCK, 2006, ChatColor.AQUA + "Start Verdict Stemming"));
+        gui.setItem(12, createStyledItem(Material.SUNFLOWER, 2002, ChatColor.AQUA + "Start Dag Overleg (4m)"));
+        gui.setItem(13, createStyledItem(Material.PAPER, 2013, ChatColor.AQUA + "Start Dag Stemmen (3m)"));
+        gui.setItem(14, createStyledItem(Material.BELL, 2004, ChatColor.AQUA + "Start Stembus (30s)"));
+        gui.setItem(15, createStyledItem(Material.ANVIL, 2005, ChatColor.AQUA + "Start Rechtbank Speech (3m)"));
+        gui.setItem(16, createStyledItem(Material.EMERALD_BLOCK, 2006, ChatColor.AQUA + "Start Verdict Stemming"));
 
         gui.setItem(19, createStyledItem(Material.PLAYER_HEAD, 2012, ChatColor.AQUA + "Bekijk Deelnemers"));
         gui.setItem(20, createStyledItem(Material.REPEATER, 2007, ChatColor.AQUA + (timerPaused ? "Hervat Timer" : "Pauzeer Timer")));
@@ -974,8 +1065,11 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         }
 
         if (title.equals("STAFF VS WOLVEN - Menu")) {
-            if (plainName.equals("Deelnemers")) {
-                openPlayersGUI(p);
+            switch (plainName) {
+                case "Spelverloop" -> openGameFlowGUI(p);
+                case "Stemmen" -> openVotingGuideGUI(p);
+                case "Deelnemers" -> openPlayersGUI(p);
+                case "Rollen" -> openRolesGUI(p);
             }
             return;
         }
@@ -986,7 +1080,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             switch (plainName) {
                 case "Start Nacht (3m)" -> { if (!gameActive) startGame(p); switchToNight(); openAdminControlPanel(p); }
                 case "Start Terug naar Huis (30s)" -> { if (gameActive) switchToReturnHomePhase(); openAdminControlPanel(p); }
-                case "Start Dag & Stemmen (7m)" -> { if (!gameActive) startGame(p); switchToDayVoting(); openAdminControlPanel(p); }
+                case "Start Dag Overleg (4m)" -> { if (!gameActive) startGame(p); switchToDayDiscussion(); openAdminControlPanel(p); }
+                case "Start Dag Stemmen (3m)" -> { if (gameActive) switchToDayVoting(); openAdminControlPanel(p); }
                 case "Start Stembus (30s)" -> { if (gameActive) startBallotWait(); openAdminControlPanel(p); }
                 case "Start Rechtbank Speech (3m)" -> { if (gameActive) startCourtSpeech(); openAdminControlPanel(p); }
                 case "Start Verdict Stemming" -> { if (gameActive) startVerdictVoting(); openAdminControlPanel(p); }
