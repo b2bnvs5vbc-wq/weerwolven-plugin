@@ -111,10 +111,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         PRAATWOLF("Praatwolf", TeamType.SLECHT, "Weerwolf die bij het vergaderen een verplicht geheim woord moet gebruiken."),
         OPPERWOLF("Opperwolf", TeamType.SLECHT, "Leider van de wolven; kan maximaal 1x per spel iemand bijten (/ww bijt <speler>)."),
 
-        CREEPER("Creeper", TeamType.NEUTRAAL, "Neemt bij uitschakeling een willekeurige speler mee."),
+        CREEPER("Creeper", TeamType.NEUTRAAL, "Neemt bij uitschakeling een willekeurige andere speler mee."),
         KILLER("Killer", TeamType.NEUTRAAL, "Krijgt een doelwit en wint direct als dat doelwit wordt weggestemd."),
-        SABOTEUR("Saboteur", TeamType.NEUTRAAL, "Laat een speler (/ww saboteer <speler>) niet praten en niet stemmen."),
-        CUPIDO("Cupido", TeamType.NEUTRAAL, "Koppelt 2 spelers (/ww koppel <p1> <p2>); als 1 doodgaat, gaat de ander mee dood.");
+        SABOTEUR("Saboteur", TeamType.NEUTRAAL, "Laat een speler (/ww saboteer <speler>) niet praten en niet stemmen.");
 
         private final String name;
         private final TeamType team;
@@ -147,10 +146,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     private final Map<UUID, Role> playerRoles = new HashMap<>();
     private final Map<UUID, PlayerColor> playerColors = new HashMap<>();
     private final Set<UUID> alivePlayers = new HashSet<>();
+    private final Set<UUID> eliminatedPlayers = new HashSet<>();
     private final Map<UUID, UUID> votes = new HashMap<>();
     private final Set<UUID> skippedVotes = new HashSet<>();
     private final Set<UUID> sabotagedPlayers = new HashSet<>();
-    private final Map<UUID, UUID> coupledPlayers = new HashMap<>();
     private final Map<UUID, UUID> killerTargets = new HashMap<>();
     private final Map<UUID, String> praatwolfWords = new HashMap<>();
     private final Set<UUID> doctorUsed = new HashSet<>();
@@ -161,9 +160,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
     // Secret wolf kills during night: player goes straight to spectator, resolved at dawn
     private final Set<UUID> nightKilledPlayers = new HashSet<>();
-
-    // Prevents recursive couple death loops
-    private final Set<UUID> resolvingCoupleDeath = new HashSet<>();
 
     // Verdict vote
     private final Map<UUID, Boolean> verdictVotes = new HashMap<>();
@@ -354,7 +350,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         p.sendMessage(ChatColor.AQUA + "/ww bouw <speler> " + ChatColor.GRAY + "(Builder - 1x per spel)");
         p.sendMessage(ChatColor.AQUA + "/ww bijt <speler> " + ChatColor.GRAY + "(Opperwolf - 1x per spel)");
         p.sendMessage(ChatColor.AQUA + "/ww saboteer <speler> " + ChatColor.GRAY + "(Saboteur - niet praten & niet stemmen)");
-        p.sendMessage(ChatColor.AQUA + "/ww koppel <p1> <p2> " + ChatColor.GRAY + "(Cupido)");
     }
 
     @Override
@@ -463,17 +458,29 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 return true;
             }
             case "genees" -> {
-                if (!hasRole(p, Role.DOKTER)) return true;
+                if (!hasRole(p, Role.DOKTER)) {
+                    p.sendMessage(ChatColor.RED + "Alleen de Dokter kan /ww genees gebruiken.");
+                    return true;
+                }
                 if (doctorUsed.contains(p.getUniqueId())) {
                     p.sendMessage(ChatColor.RED + "Je kunt de Dokter-actie maar 1x per spel gebruiken! Je hebt deze al gebruikt.");
                     return true;
                 }
                 Player target = getTargetPlayer(p, args);
-                if (target == null) return true;
+                if (target == null) {
+                    p.sendMessage(ChatColor.AQUA + "Gebruik: /ww genees <speler>");
+                    return true;
+                }
+                UUID targetId = target.getUniqueId();
+                boolean wasNightKilled = nightKilledPlayers.remove(targetId);
+                boolean wasEliminated = eliminatedPlayers.remove(targetId);
+                if (!wasNightKilled && !wasEliminated && alivePlayers.contains(targetId)) {
+                    p.sendMessage(ChatColor.RED + target.getName() + " is niet uitgeschakeld en hoeft niet te worden genezen.");
+                    return true;
+                }
                 doctorUsed.add(p.getUniqueId());
-                nightKilledPlayers.remove(target.getUniqueId());
                 revivePlayer(target);
-                p.sendMessage(ChatColor.AQUA + target.getName() + " is genezen. (Je 1x-per-spel Dokter-actie is nu verbruikt.)");
+                p.sendMessage(ChatColor.AQUA + target.getName() + " is genezen! (Je 1x-per-spel Dokter-actie is nu verbruikt.)");
                 return true;
             }
             case "raaf" -> {
@@ -534,22 +541,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 target.sendMessage(ChatColor.RED + "Je bent gesaboteerd door de Saboteur: je mag deze ronde niet praten en niet stemmen.");
                 return true;
             }
-            case "koppel" -> {
-                if (!hasRole(p, Role.CUPIDO)) return true;
-                if (args.length < 3) {
-                    p.sendMessage(ChatColor.AQUA + "Gebruik: /ww koppel <p1> <p2>");
-                    return true;
-                }
-                Player p1 = Bukkit.getPlayer(args[1]);
-                Player p2 = Bukkit.getPlayer(args[2]);
-                if (p1 == null || p2 == null || p1.equals(p2)) return true;
-                coupledPlayers.put(p1.getUniqueId(), p2.getUniqueId());
-                coupledPlayers.put(p2.getUniqueId(), p1.getUniqueId());
-                p1.sendMessage(ChatColor.AQUA + "Cupido heeft je gekoppeld aan " + p2.getName() + " (als 1 van jullie doodgaat, gaat de ander mee dood).");
-                p2.sendMessage(ChatColor.AQUA + "Cupido heeft je gekoppeld aan " + p1.getName() + " (als 1 van jullie doodgaat, gaat de ander mee dood).");
-                p.sendMessage(ChatColor.AQUA + p1.getName() + " en " + p2.getName() + " gekoppeld.");
-                return true;
-            }
             default -> {
                 p.sendMessage(ChatColor.RED + "Onbekend commando. Typ /ww voor alle commando's.");
                 return true;
@@ -588,7 +579,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         int neutralCount = (playerCount <= 6) ? random.nextInt(2) : (1 + random.nextInt(2));
 
         List<Role> wolvesAvailable = new ArrayList<>(List.of(Role.WEERWOLF, Role.PRAATWOLF, Role.OPPERWOLF));
-        List<Role> neutralsAvailable = new ArrayList<>(List.of(Role.CREEPER, Role.KILLER, Role.SABOTEUR, Role.CUPIDO));
+        List<Role> neutralsAvailable = new ArrayList<>(List.of(Role.CREEPER, Role.KILLER, Role.SABOTEUR));
         List<Role> goodsAvailable = new ArrayList<>(List.of(
                 Role.DORPELING, Role.DOKTER, Role.BURGEMEESTER, Role.RAAF, Role.OMA, Role.NAR, Role.BUILDER
         ));
@@ -657,10 +648,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         playerRoles.clear();
         playerColors.clear();
         alivePlayers.clear();
+        eliminatedPlayers.clear();
         votes.clear();
         skippedVotes.clear();
         sabotagedPlayers.clear();
-        coupledPlayers.clear();
         killerTargets.clear();
         praatwolfWords.clear();
         doctorUsed.clear();
@@ -670,7 +661,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         protectedPlayers.clear();
         verdictVotes.clear();
         nightKilledPlayers.clear();
-        resolvingCoupleDeath.clear();
 
         Collections.shuffle(online, random);
         List<Role> assignedRoles = buildRolePool(online.size());
@@ -1059,9 +1049,17 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     }
 
     private void revivePlayer(Player target) {
-        alivePlayers.add(target.getUniqueId());
+        UUID id = target.getUniqueId();
+        eliminatedPlayers.remove(id);
+        nightKilledPlayers.remove(id);
+        alivePlayers.add(id);
         target.setGameMode(GameMode.SURVIVAL);
-        sendAliveMessage(ChatColor.AQUA + target.getName() + " is weer tot leven gewekt!");
+        if (currentStage == Stage.NACHT && !isWolfOrGrandma(playerRoles.get(id))) {
+            target.addPotionEffect(new PotionEffect(PotionEffectType.DARKNESS, secondsLeft * 20 + 100, 1, false, false, false));
+            playSuspenseNightSound(target);
+        }
+        target.sendMessage(ChatColor.AQUA + "De Dokter heeft je weer tot leven gewekt!");
+        sendAliveMessage(ChatColor.AQUA + target.getName() + " is weer tot leven gewekt door de Dokter!");
     }
 
     private void checkKillerWin(UUID votedOutId, String votedOutName) {
@@ -1080,6 +1078,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     private void eliminatePlayer(UUID targetId, String reason, boolean votedOut) {
         if (protectedPlayers.remove(targetId)) {
             if (!alivePlayers.contains(targetId) && nightKilledPlayers.remove(targetId)) {
+                eliminatedPlayers.remove(targetId);
                 alivePlayers.add(targetId);
             }
             Player protectedPlayer = Bukkit.getPlayer(targetId);
@@ -1094,6 +1093,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         boolean wasAlive = alivePlayers.remove(targetId);
         boolean wasNightKilled = nightKilledPlayers.remove(targetId);
         if (!wasAlive && !wasNightKilled) return;
+        eliminatedPlayers.add(targetId);
 
         Player target = Bukkit.getPlayer(targetId);
         String name = target != null ? target.getName() : getNameSafe(targetId);
@@ -1106,19 +1106,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         }
         sendAliveMessage(ChatColor.AQUA + name + " is uitgeschakeld (" + reason + ").");
 
-        UUID partnerId = coupledPlayers.get(targetId);
-        if (partnerId != null && !resolvingCoupleDeath.contains(targetId) && !resolvingCoupleDeath.contains(partnerId)) {
-            resolvingCoupleDeath.add(targetId);
-            resolvingCoupleDeath.add(partnerId);
-            try {
-                eliminatePlayer(partnerId, "Gekoppeld met " + name + " (Cupido)", false);
-            } finally {
-                resolvingCoupleDeath.remove(targetId);
-                resolvingCoupleDeath.remove(partnerId);
-            }
-            if (!gameActive) return;
-        }
-
         Role role = playerRoles.get(targetId);
         if (votedOut && role == Role.NAR) {
             endGame(ChatColor.AQUA + "De Nar (" + name + ") is weggestemd en wint het spel!");
@@ -1128,6 +1115,17 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         if (votedOut) {
             checkKillerWin(targetId, name);
             if (!gameActive) return;
+        }
+
+        if (role == Role.CREEPER) {
+            List<UUID> candidates = new ArrayList<>(alivePlayers);
+            candidates.remove(targetId);
+            if (!candidates.isEmpty()) {
+                UUID victimId = candidates.get(random.nextInt(candidates.size()));
+                sendAliveMessage(ChatColor.GOLD + "[CREEPER] " + name + " was een Creeper en neemt " + getNameSafe(victimId) + " mee!");
+                eliminatePlayer(victimId, "Meegenomen door Creeper (" + name + ")", false);
+                if (!gameActive) return;
+            }
         }
 
         checkWinConditions();
@@ -1293,7 +1291,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
         int[] roleSlots = {
                 10, 11, 12, 13, 14, 15, 16,
-                19, 20, 21, 22, 23, 24, 25
+                19, 20, 21, 22, 23, 24
         };
 
         Role[] roles = Role.values();
