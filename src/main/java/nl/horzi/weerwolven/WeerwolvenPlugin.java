@@ -21,6 +21,8 @@ import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.Team;
@@ -106,13 +108,13 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         BUILDER("Builder", TeamType.GOED, "Kan maximaal 1x per spel een speler beschermen (/ww bouw <speler>) tegen 1 aanval."),
 
         WEERWOLF("Weerwolf", TeamType.SLECHT, "Doodt 's nachts stiekem met /ww kill <naam>."),
-        PRAATWOLF("Praatwolf", TeamType.SLECHT, "Weerwolf met een verplicht geheim woord per dag."),
+        PRAATWOLF("Praatwolf", TeamType.SLECHT, "Weerwolf die bij het vergaderen een verplicht geheim woord moet gebruiken."),
         OPPERWOLF("Opperwolf", TeamType.SLECHT, "Leider van de wolven; kan maximaal 1x per spel iemand bijten (/ww bijt <speler>)."),
 
         CREEPER("Creeper", TeamType.NEUTRAAL, "Neemt bij uitschakeling een willekeurige speler mee."),
         KILLER("Killer", TeamType.NEUTRAAL, "Krijgt een doelwit en wint direct als dat doelwit wordt weggestemd."),
         SABOTEUR("Saboteur", TeamType.NEUTRAAL, "Laat een speler (/ww saboteer <speler>) niet praten en niet stemmen."),
-        CUPIDO("Cupido", TeamType.NEUTRAAL, "Koppelt 2 spelers (/ww koppel <p1> <p2>).");
+        CUPIDO("Cupido", TeamType.NEUTRAAL, "Koppelt 2 spelers (/ww koppel <p1> <p2>); als 1 doodgaat, gaat de ander mee dood.");
 
         private final String name;
         private final TeamType team;
@@ -160,6 +162,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     // Secret wolf kills during night: player goes straight to spectator, resolved at dawn
     private final Set<UUID> nightKilledPlayers = new HashSet<>();
 
+    // Prevents recursive couple death loops
+    private final Set<UUID> resolvingCoupleDeath = new HashSet<>();
+
     // Verdict vote
     private final Map<UUID, Boolean> verdictVotes = new HashMap<>();
     private UUID accusedPlayerId = null;
@@ -171,6 +176,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     private int dayCounter = 1;
     private int secondsLeft = 0;
     private BukkitTask cycleTask;
+    private final List<BukkitTask> scheduledTasks = new ArrayList<>();
 
     private final Random random = new Random();
 
@@ -183,15 +189,98 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
     @Override
     public void onDisable() {
+        clearNightEffectsAndMusic();
         setNameTagsHidden(false);
         removeAllLuckPermsColors();
         stopCycleTask();
+        cancelScheduledTasks();
     }
 
     private void stopCycleTask() {
         if (cycleTask != null) {
             cycleTask.cancel();
             cycleTask = null;
+        }
+    }
+
+    private void cancelScheduledTasks() {
+        for (BukkitTask task : scheduledTasks) {
+            if (task != null) task.cancel();
+        }
+        scheduledTasks.clear();
+    }
+
+    private void runLater(long delayTicks, Runnable runnable) {
+        BukkitTask task = Bukkit.getScheduler().runTaskLater(this, runnable, delayTicks);
+        scheduledTasks.add(task);
+    }
+
+    private boolean isWolfOrGrandma(Role role) {
+        return role == Role.WEERWOLF || role == Role.PRAATWOLF || role == Role.OPPERWOLF || role == Role.OMA;
+    }
+
+    private void applyNightDarknessAndMusic() {
+        for (UUID id : alivePlayers) {
+            Player p = Bukkit.getPlayer(id);
+            if (p == null || isPlayerEliminatedOrDead(p)) continue;
+
+            Role r = playerRoles.get(id);
+            if (!isWolfOrGrandma(r)) {
+                p.addPotionEffect(new PotionEffect(PotionEffectType.DARKNESS, NACHT_SECONDEN * 20 + 100, 1, false, false, false));
+            } else {
+                p.removePotionEffect(PotionEffectType.DARKNESS);
+            }
+
+            playSuspenseNightSound(p);
+        }
+    }
+
+    private void playSuspenseNightSound(Player p) {
+        if (p == null || isPlayerEliminatedOrDead(p)) return;
+        p.stopSound(Sound.MUSIC_DISC_5);
+        p.playSound(p.getLocation(), Sound.MUSIC_DISC_5, 0.7f, 1.0f);
+        p.playSound(p.getLocation(), Sound.AMBIENT_CAVE, 0.6f, 0.85f);
+    }
+
+    private void clearNightEffectsAndMusic() {
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            p.removePotionEffect(PotionEffectType.DARKNESS);
+            p.stopSound(Sound.MUSIC_DISC_5);
+            p.stopSound(Sound.AMBIENT_CAVE);
+        }
+    }
+
+    private boolean isPlayerEliminatedOrDead(Player p) {
+        if (p == null) return true;
+        if (!gameActive) return false;
+        UUID id = p.getUniqueId();
+        return !alivePlayers.contains(id) || nightKilledPlayers.contains(id) || p.getGameMode() == GameMode.SPECTATOR;
+    }
+
+    private void sendAliveMessage(String message) {
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!isPlayerEliminatedOrDead(p)) {
+                p.sendMessage(message);
+            }
+        }
+    }
+
+    private void sendActionBarToAlive(String message) {
+        TextComponent component = new TextComponent(message);
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!isPlayerEliminatedOrDead(p)) {
+                p.spigot().sendMessage(ChatMessageType.ACTION_BAR, component);
+            }
+        }
+    }
+
+    private void showTitleAndActionBarToAlive(String title, String subtitle, String actionBarText) {
+        TextComponent actionComponent = new TextComponent(actionBarText);
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!isPlayerEliminatedOrDead(p)) {
+                p.sendTitle(title, subtitle, 10, 60, 10);
+                p.spigot().sendMessage(ChatMessageType.ACTION_BAR, actionComponent);
+            }
         }
     }
 
@@ -220,20 +309,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                     team.removeEntry(p.getName());
                 }
             }
-        }
-    }
-
-    private void sendActionBarToAll(String message) {
-        TextComponent component = new TextComponent(message);
-        for (Player p : Bukkit.getOnlinePlayers()) {
-            p.spigot().sendMessage(ChatMessageType.ACTION_BAR, component);
-        }
-    }
-
-    private void showTitleAndActionBar(String title, String subtitle, String actionBarText) {
-        for (Player p : Bukkit.getOnlinePlayers()) {
-            p.sendTitle(title, subtitle, 10, 60, 10);
-            p.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(actionBarText));
         }
     }
 
@@ -353,6 +428,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
                 nightKilledPlayers.add(target.getUniqueId());
                 target.setGameMode(GameMode.SPECTATOR);
+                target.removePotionEffect(PotionEffectType.DARKNESS);
+                target.stopSound(Sound.MUSIC_DISC_5);
+                target.stopSound(Sound.AMBIENT_CAVE);
                 target.sendMessage(ChatColor.GRAY + "Je bent in de nacht stil uitgeschakeld.");
                 p.sendMessage(ChatColor.AQUA + "Je hebt " + target.getName() + " stiekem uitgeschakeld (nu in spectator).");
                 return true;
@@ -442,6 +520,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 if (target == null) return true;
                 opperwolfUsed.add(p.getUniqueId());
                 playerRoles.put(target.getUniqueId(), Role.WEERWOLF);
+                target.removePotionEffect(PotionEffectType.DARKNESS);
                 target.sendMessage(ChatColor.AQUA + "De Opperwolf heeft je gebeten! Je bent nu een Weerwolf.");
                 p.sendMessage(ChatColor.AQUA + target.getName() + " bekeerd tot Weerwolf. (Je 1x-per-spel beet is nu verbruikt.)");
                 return true;
@@ -466,8 +545,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 if (p1 == null || p2 == null || p1.equals(p2)) return true;
                 coupledPlayers.put(p1.getUniqueId(), p2.getUniqueId());
                 coupledPlayers.put(p2.getUniqueId(), p1.getUniqueId());
-                p1.sendMessage(ChatColor.AQUA + "Cupido heeft je gekoppeld aan " + p2.getName());
-                p2.sendMessage(ChatColor.AQUA + "Cupido heeft je gekoppeld aan " + p1.getName());
+                p1.sendMessage(ChatColor.AQUA + "Cupido heeft je gekoppeld aan " + p2.getName() + " (als 1 van jullie doodgaat, gaat de ander mee dood).");
+                p2.sendMessage(ChatColor.AQUA + "Cupido heeft je gekoppeld aan " + p1.getName() + " (als 1 van jullie doodgaat, gaat de ander mee dood).");
                 p.sendMessage(ChatColor.AQUA + p1.getName() + " en " + p2.getName() + " gekoppeld.");
                 return true;
             }
@@ -483,7 +562,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             p.sendMessage(ChatColor.RED + "Stemmen met /ww stem of /ww skip kan alleen tijdens de stemfase van de dag.");
             return false;
         }
-        if (!alivePlayers.contains(p.getUniqueId()) || nightKilledPlayers.contains(p.getUniqueId())) return false;
+        if (isPlayerEliminatedOrDead(p)) {
+            p.sendMessage(ChatColor.GRAY + "Je bent uitgeschakeld en kunt niet meer stemmen.");
+            return false;
+        }
         if (sabotagedPlayers.contains(p.getUniqueId())) {
             p.sendMessage(ChatColor.RED + "Je bent gesaboteerd door de Saboteur en mag deze ronde niet stemmen!");
             return false;
@@ -560,9 +642,11 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
         if (online.isEmpty()) return;
 
+        clearNightEffectsAndMusic();
         setNameTagsHidden(false);
         removeAllLuckPermsColors();
         stopCycleTask();
+        cancelScheduledTasks();
 
         gameActive = true;
         timerPaused = false;
@@ -586,6 +670,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         protectedPlayers.clear();
         verdictVotes.clear();
         nightKilledPlayers.clear();
+        resolvingCoupleDeath.clear();
 
         Collections.shuffle(online, random);
         List<Role> assignedRoles = buildRolePool(online.size());
@@ -603,6 +688,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             p.setGameMode(GameMode.SURVIVAL);
 
             applyLuckPermsColor(p, color);
+            p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
 
             p.sendMessage(ChatColor.AQUA + "=== STAFF VS WOLVEN ===");
             p.sendMessage(ChatColor.AQUA + "Jouw rol: " + role.getTeam().getColor() + role.getName()
@@ -610,19 +696,29 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             p.sendMessage(ChatColor.AQUA + "Jouw kleur: " + color.getChatColor() + color.getDisplayName()
                     + ChatColor.GRAY + " (LuckPerms rank: " + color.getLpGroup() + ")");
             p.sendMessage(ChatColor.GRAY + role.getDescription());
-            sendOncePerGameReminderIfApplicable(p, role);
-            p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
         }
 
-        assignKillerTargets(online);
+        runLater(60L, () -> {
+            if (!gameActive) return;
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                Role role = playerRoles.get(p.getUniqueId());
+                if (role != null) {
+                    sendOncePerGameReminderIfApplicable(p, role);
+                }
+            }
+            assignKillerTargets(online);
+        });
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "STAFF VS WOLVEN is gestart! Alle rollen en kleuren zijn uitgedeeld.");
-        showTitleAndActionBar(
-                ChatColor.AQUA + "STAFF VS WOLVEN",
-                ChatColor.WHITE + "Potje gestart",
-                ChatColor.AQUA + "Rollen en kleuren zijn uitgedeeld - succes!"
-        );
-        switchToNight();
+        runLater(120L, () -> {
+            if (!gameActive) return;
+            sendAliveMessage(ChatColor.AQUA + "STAFF VS WOLVEN is gestart! Alle rollen en kleuren zijn uitgedeeld.");
+            showTitleAndActionBarToAlive(
+                    ChatColor.AQUA + "STAFF VS WOLVEN",
+                    ChatColor.WHITE + "Potje gestart",
+                    ChatColor.AQUA + "Rollen en kleuren zijn uitgedeeld - succes!"
+            );
+            switchToNight();
+        });
     }
 
     private void switchToNight() {
@@ -644,18 +740,21 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             }
         }
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "=== NACHT " + dayCounter + " (3 min) ===");
-        Bukkit.broadcastMessage(ChatColor.AQUA + "De nacht valt over MineStad. Alle namen boven hoofden zijn verborgen.");
-        showTitleAndActionBar(
+        applyNightDarknessAndMusic();
+
+        sendAliveMessage(ChatColor.AQUA + "=== NACHT " + dayCounter + " (3 min) ===");
+        sendAliveMessage(ChatColor.AQUA + "De nacht valt over MineStad. Darkness is actief (behalve voor Weerwolven & Oma) en namen boven hoofden zijn verborgen.");
+        showTitleAndActionBarToAlive(
                 ChatColor.AQUA + "Nacht " + dayCounter,
                 ChatColor.WHITE + "3 minuten",
-                ChatColor.AQUA + "De nacht valt - namen boven hoofden zijn uit"
+                ChatColor.AQUA + "De nacht valt - darkness & namen uit"
         );
 
         for (UUID id : alivePlayers) {
             Role r = playerRoles.get(id);
             Player p = Bukkit.getPlayer(id);
-            if (p != null && (r == Role.WEERWOLF || r == Role.PRAATWOLF || r == Role.OPPERWOLF)) {
+            if (p != null && !isPlayerEliminatedOrDead(p)
+                    && (r == Role.WEERWOLF || r == Role.PRAATWOLF || r == Role.OPPERWOLF)) {
                 p.sendMessage(ChatColor.RED + "[WOLVEN] Het is tijd om iemand te vermoorden! Loop naar het huis en gebruik /ww kill <naam>.");
             }
         }
@@ -672,8 +771,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         }
         nightKilledPlayers.clear();
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Ga terug naar je huis!");
-        showTitleAndActionBar(
+        if (!gameActive) return;
+
+        sendAliveMessage(ChatColor.AQUA + "Ga terug naar je huis!");
+        showTitleAndActionBarToAlive(
                 ChatColor.AQUA + "Terug naar huis",
                 ChatColor.WHITE + "30 seconden",
                 ChatColor.AQUA + "Ga terug naar je huis!"
@@ -687,6 +788,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         votes.clear();
         skippedVotes.clear();
 
+        clearNightEffectsAndMusic();
         setNameTagsHidden(false);
 
         for (UUID id : alivePlayers) {
@@ -694,9 +796,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             if (p != null) p.getWorld().setTime(1000L);
         }
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " - KLETSEN (2 min) ===");
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Het is dag, kom uit je huis en ga 2 minuten kletsen met random spelers!");
-        showTitleAndActionBar(
+        sendAliveMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " - KLETSEN (2 min) ===");
+        sendAliveMessage(ChatColor.AQUA + "Het is dag, kom uit je huis en ga 2 minuten kletsen met random spelers!");
+        showTitleAndActionBarToAlive(
                 ChatColor.AQUA + "Dag " + dayCounter,
                 ChatColor.WHITE + "Kletsen (2 min)",
                 ChatColor.AQUA + "Kom uit je huis en ga 2 minuten kletsen met random spelers"
@@ -707,20 +809,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         for (int i = 0; i < shuffledAlive.size(); i++) {
             UUID currentId = shuffledAlive.get(i);
             Player p = Bukkit.getPlayer(currentId);
-            if (p != null && shuffledAlive.size() > 1) {
+            if (p != null && !isPlayerEliminatedOrDead(p) && shuffledAlive.size() > 1) {
                 UUID partnerId = shuffledAlive.get((i + 1) % shuffledAlive.size());
                 p.sendMessage(ChatColor.AQUA + "Kletsrondje: praat even met " + ChatColor.WHITE + getNameSafe(partnerId) + ChatColor.AQUA + "!");
-            }
-        }
-
-        for (UUID id : alivePlayers) {
-            if (playerRoles.get(id) == Role.PRAATWOLF) {
-                Player p = Bukkit.getPlayer(id);
-                if (p != null && !PRAATWOLF_WOORDEN.isEmpty()) {
-                    String word = PRAATWOLF_WOORDEN.get(random.nextInt(PRAATWOLF_WOORDEN.size()));
-                    praatwolfWords.put(id, word);
-                    p.sendMessage(ChatColor.AQUA + "gebruik je woord: " + ChatColor.WHITE + ChatColor.BOLD + word);
-                }
             }
         }
 
@@ -731,13 +822,24 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         currentStage = Stage.DAG_VERGADEREN;
         secondsLeft = DAG_VERGADEREN_SECONDEN;
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " - VERGADEREN (3 min) ===");
-        Bukkit.broadcastMessage(ChatColor.AQUA + "De kletsronde is voorbij: ga nu 3 minuten vergaderen met alle spelers.");
-        showTitleAndActionBar(
-                ChatColor.AQUA + "Vergaderen (3 min)",
-                ChatColor.WHITE + "Overleg met iedereen",
-                ChatColor.AQUA + "3 minuten vergaderen voordat we gaan stemmen"
+        sendAliveMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " - VERGADEREN (3 min) ===");
+        sendAliveMessage(ChatColor.AQUA + "Ga nu naar het kampvuur om 3 minuten te vergaderen met alle spelers.");
+        showTitleAndActionBarToAlive(
+                ChatColor.AQUA + "Naar het kampvuur",
+                ChatColor.WHITE + "Vergaderen (3 min)",
+                ChatColor.AQUA + "Ga naar het kampvuur om 3 minuten te vergaderen"
         );
+
+        for (UUID id : alivePlayers) {
+            if (playerRoles.get(id) == Role.PRAATWOLF) {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && !isPlayerEliminatedOrDead(p) && !PRAATWOLF_WOORDEN.isEmpty()) {
+                    String word = PRAATWOLF_WOORDEN.get(random.nextInt(PRAATWOLF_WOORDEN.size()));
+                    praatwolfWords.put(id, word);
+                    p.sendMessage(ChatColor.AQUA + "Vergaderfase gestart - gebruik je woord: " + ChatColor.WHITE + ChatColor.BOLD + word);
+                }
+            }
+        }
 
         startTimer();
     }
@@ -748,12 +850,12 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         votes.clear();
         skippedVotes.clear();
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " - STEMMEN (30s) ===");
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Ga allemaal naar het kampvuur toe en stem binnen 30s met /ww stem <naam> of /ww skip.");
-        showTitleAndActionBar(
+        sendAliveMessage(ChatColor.AQUA + "=== DAG " + dayCounter + " - STEMMEN (30s) ===");
+        sendAliveMessage(ChatColor.AQUA + "Stem nu bij het kampvuur binnen 30s met /ww stem <naam> of /ww skip.");
+        showTitleAndActionBarToAlive(
                 ChatColor.AQUA + "Stemmen (30s)",
-                ChatColor.WHITE + "Naar het kampvuur",
-                ChatColor.AQUA + "Ga naar het kampvuur en stem met /ww stem <naam> of /ww skip"
+                ChatColor.WHITE + "Bij het kampvuur",
+                ChatColor.AQUA + "Stem nu met /ww stem <naam> of /ww skip"
         );
 
         startTimer();
@@ -771,8 +873,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         if (!gameActive) return;
         currentStage = Stage.STEMBUS_WACHT;
         secondsLeft = STEMBUS_WACHT_SECONDEN;
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Doe nu je stem in de stembussen (15s wachten)!");
-        showTitleAndActionBar(
+        sendAliveMessage(ChatColor.AQUA + "Doe nu je stem in de stembussen (15s wachten)!");
+        showTitleAndActionBarToAlive(
                 ChatColor.AQUA + "Stembussen (15s)",
                 ChatColor.WHITE + "Stemmen inwerpen",
                 ChatColor.AQUA + "Doe je stem in de stembussen - 15 seconden"
@@ -809,8 +911,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         }
 
         if (topCandidates.isEmpty()) {
-            Bukkit.broadcastMessage(ChatColor.AQUA + "Niemand heeft stemmen gekregen. Terug naar huis!");
-            showTitleAndActionBar(
+            sendAliveMessage(ChatColor.AQUA + "Niemand heeft stemmen gekregen. Terug naar huis!");
+            showTitleAndActionBarToAlive(
                     ChatColor.AQUA + "Geen stemmen",
                     ChatColor.WHITE + "Terug naar huis",
                     ChatColor.AQUA + "Niemand heeft stemmen gekregen"
@@ -824,9 +926,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         accusedPlayerId = chosenId;
         accusedDisplayName = (accusedPlayer != null) ? accusedPlayer.getName() : "Speler";
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Meeste stemmen: " + ChatColor.WHITE + accusedDisplayName + ChatColor.AQUA + " (" + highestVotes + " stemmen)");
-        Bukkit.broadcastMessage(ChatColor.AQUA + "ga naar de rechtbank toe");
-        showTitleAndActionBar(
+        sendAliveMessage(ChatColor.AQUA + "Meeste stemmen: " + ChatColor.WHITE + accusedDisplayName + ChatColor.AQUA + " (" + highestVotes + " stemmen)");
+        sendAliveMessage(ChatColor.AQUA + "ga naar de rechtbank toe");
+        showTitleAndActionBarToAlive(
                 ChatColor.AQUA + accusedDisplayName,
                 ChatColor.WHITE + "" + highestVotes + " stemmen",
                 ChatColor.AQUA + "Meeste stemmen: " + accusedDisplayName + " - ga naar de rechtbank toe"
@@ -838,8 +940,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     private void startCourtSpeech() {
         currentStage = Stage.RECHTBANK_SPEECH;
         secondsLeft = RECHTBANK_SPEECH_SECONDEN;
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Rechtbank gestart: " + accusedDisplayName + " heeft 3 minuten voor een speech.");
-        showTitleAndActionBar(
+        sendAliveMessage(ChatColor.AQUA + "Rechtbank gestart: " + accusedDisplayName + " heeft 3 minuten voor een speech.");
+        showTitleAndActionBarToAlive(
                 ChatColor.AQUA + "Rechtbank (3m)",
                 ChatColor.WHITE + "Speech: " + accusedDisplayName,
                 ChatColor.AQUA + accusedDisplayName + " houdt nu een speech (3 minuten)"
@@ -857,8 +959,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         secondsLeft = 30;
         verdictVotes.clear();
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Speech is voorbij! Stem Schuldig of Onschuldig in het menu.");
-        showTitleAndActionBar(
+        sendAliveMessage(ChatColor.AQUA + "Speech is voorbij! Stem Schuldig of Onschuldig in het menu.");
+        showTitleAndActionBarToAlive(
                 ChatColor.AQUA + "Verdict stemming",
                 ChatColor.WHITE + accusedDisplayName,
                 ChatColor.AQUA + "Stem in het menu op Schuldig of Onschuldig"
@@ -867,7 +969,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         for (UUID id : alivePlayers) {
             if (id.equals(accusedPlayerId)) continue;
             Player p = Bukkit.getPlayer(id);
-            if (p != null && !sabotagedPlayers.contains(id)) {
+            if (p != null && !isPlayerEliminatedOrDead(p) && !sabotagedPlayers.contains(id)) {
                 openVerdictGUI(p);
             }
         }
@@ -887,14 +989,14 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             else innocentCount++;
         }
 
-        Bukkit.broadcastMessage(ChatColor.AQUA + "Uitslag voor " + accusedDisplayName + ": Schuldig (" + guiltyCount + ") vs Onschuldig (" + innocentCount + ").");
-        sendActionBarToAll(ChatColor.AQUA + "Uitslag " + accusedDisplayName + ": Schuldig " + guiltyCount + " - Onschuldig " + innocentCount);
+        sendAliveMessage(ChatColor.AQUA + "Uitslag voor " + accusedDisplayName + ": Schuldig (" + guiltyCount + ") vs Onschuldig (" + innocentCount + ").");
+        sendActionBarToAlive(ChatColor.AQUA + "Uitslag " + accusedDisplayName + ": Schuldig " + guiltyCount + " - Onschuldig " + innocentCount);
 
         if (guiltyCount > innocentCount) {
-            Bukkit.broadcastMessage(ChatColor.AQUA + accusedDisplayName + " is SCHULDIG bevonden.");
+            sendAliveMessage(ChatColor.AQUA + accusedDisplayName + " is SCHULDIG bevonden.");
             eliminatePlayer(accusedPlayerId, "Schuldig bevonden in rechtbank", true);
         } else {
-            Bukkit.broadcastMessage(ChatColor.AQUA + accusedDisplayName + " is vrijgesproken.");
+            sendAliveMessage(ChatColor.AQUA + accusedDisplayName + " is vrijgesproken.");
         }
 
         if (gameActive) {
@@ -908,9 +1010,22 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         cycleTask = Bukkit.getScheduler().runTaskTimer(this, () -> {
             if (!gameActive || timerPaused) return;
 
+            if (currentStage == Stage.NACHT && secondsLeft > 0 && secondsLeft % 45 == 0) {
+                for (UUID id : alivePlayers) {
+                    Player p = Bukkit.getPlayer(id);
+                    if (p != null && !isPlayerEliminatedOrDead(p)) {
+                        Role r = playerRoles.get(id);
+                        if (!isWolfOrGrandma(r)) {
+                            p.addPotionEffect(new PotionEffect(PotionEffectType.DARKNESS, 1200, 1, false, false, false));
+                        }
+                        p.playSound(p.getLocation(), Sound.AMBIENT_CAVE, 0.55f, 0.85f);
+                    }
+                }
+            }
+
             if (secondsLeft == 30 || secondsLeft == 10 || secondsLeft == 5) {
-                Bukkit.broadcastMessage(ChatColor.AQUA + "Nog " + secondsLeft + "s (" + currentStage.getLabel() + ").");
-                sendActionBarToAll(ChatColor.AQUA + "Nog " + secondsLeft + "s - " + currentStage.getLabel());
+                sendAliveMessage(ChatColor.AQUA + "Nog " + secondsLeft + "s (" + currentStage.getLabel() + ").");
+                sendActionBarToAlive(ChatColor.AQUA + "Nog " + secondsLeft + "s - " + currentStage.getLabel());
             }
 
             secondsLeft--;
@@ -946,7 +1061,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     private void revivePlayer(Player target) {
         alivePlayers.add(target.getUniqueId());
         target.setGameMode(GameMode.SURVIVAL);
-        Bukkit.broadcastMessage(ChatColor.AQUA + target.getName() + " is weer tot leven gewekt!");
+        sendAliveMessage(ChatColor.AQUA + target.getName() + " is weer tot leven gewekt!");
     }
 
     private void checkKillerWin(UUID votedOutId, String votedOutName) {
@@ -972,7 +1087,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 protectedPlayer.setGameMode(GameMode.SURVIVAL);
                 protectedPlayer.sendMessage(ChatColor.AQUA + "De bescherming van de Builder heeft je gered!");
             }
-            Bukkit.broadcastMessage(ChatColor.AQUA + getNameSafe(targetId) + " werd aangevallen, maar is gered door de Builder!");
+            sendAliveMessage(ChatColor.AQUA + getNameSafe(targetId) + " werd aangevallen, maar is gered door de Builder!");
             return;
         }
 
@@ -984,9 +1099,25 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         String name = target != null ? target.getName() : getNameSafe(targetId);
         if (target != null) {
             target.setGameMode(GameMode.SPECTATOR);
+            target.removePotionEffect(PotionEffectType.DARKNESS);
+            target.stopSound(Sound.MUSIC_DISC_5);
+            target.stopSound(Sound.AMBIENT_CAVE);
             target.sendMessage(ChatColor.RED + "Je bent uitgeschakeld (" + reason + ").");
         }
-        Bukkit.broadcastMessage(ChatColor.AQUA + name + " is uitgeschakeld (" + reason + ").");
+        sendAliveMessage(ChatColor.AQUA + name + " is uitgeschakeld (" + reason + ").");
+
+        UUID partnerId = coupledPlayers.get(targetId);
+        if (partnerId != null && !resolvingCoupleDeath.contains(targetId) && !resolvingCoupleDeath.contains(partnerId)) {
+            resolvingCoupleDeath.add(targetId);
+            resolvingCoupleDeath.add(partnerId);
+            try {
+                eliminatePlayer(partnerId, "Gekoppeld met " + name + " (Cupido)", false);
+            } finally {
+                resolvingCoupleDeath.remove(targetId);
+                resolvingCoupleDeath.remove(partnerId);
+            }
+            if (!gameActive) return;
+        }
 
         Role role = playerRoles.get(targetId);
         if (votedOut && role == Role.NAR) {
@@ -1025,7 +1156,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         timerPaused = false;
         currentStage = Stage.GEEN;
         stopCycleTask();
+        cancelScheduledTasks();
 
+        clearNightEffectsAndMusic();
         setNameTagsHidden(false);
         removeAllLuckPermsColors();
 
@@ -1117,13 +1250,13 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
         gui.setItem(10, createStyledItem(Material.BLUE_CANDLE, 1008,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "1. Nacht (3m) & Terug naar Huis (30s)",
-                ChatColor.GRAY + "Namen boven hoofden zijn uit en wolven",
-                ChatColor.GRAY + "kunnen stiekem /ww kill <naam> doen."));
+                ChatColor.GRAY + "Darkness & namen uit (behalve wolven/oma)",
+                ChatColor.GRAY + "en wolven kunnen stiekem /ww kill <naam> doen."));
 
         gui.setItem(13, createStyledItem(Material.SUNFLOWER, 1009,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "2. Dag: Kletsen (2m) & Vergaderen (3m)",
                 ChatColor.GRAY + "Eerst 2m kletsen met random spelers,",
-                ChatColor.GRAY + "daarna 3m vergaderen."));
+                ChatColor.GRAY + "daarna naar het kampvuur voor 3m vergaderen."));
 
         gui.setItem(16, createStyledItem(Material.ANVIL, 1010,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "3. Stemmen (30s), Stembus (15s) & Rechtbank",
@@ -1294,6 +1427,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
         if (title.startsWith("Verdict:")) {
             if (!gameActive || currentStage != Stage.VERDICT_STEMMING) return;
+            if (isPlayerEliminatedOrDead(p)) {
+                p.closeInventory();
+                return;
+            }
             if (accusedPlayerId != null && p.getUniqueId().equals(accusedPlayerId)) {
                 p.closeInventory();
                 return;
