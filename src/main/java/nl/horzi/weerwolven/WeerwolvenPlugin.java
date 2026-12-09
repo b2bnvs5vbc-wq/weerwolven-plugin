@@ -290,6 +290,20 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         admin.sendMessage(ChatColor.AQUA + "[ADMIN] " + getNameSafe(targetId) + " is volledig geheald & hersteld.");
     }
 
+    private void adminHealAllPlayers(Player admin) {
+        for (UUID id : new HashSet<>(playerColors.keySet())) {
+            adminHealAndRestorePlayer(admin, id);
+        }
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (!playerColors.containsKey(online.getUniqueId())) {
+                online.setGameMode(GameMode.SURVIVAL);
+                online.setHealth(20.0);
+                online.setFoodLevel(20);
+            }
+        }
+        admin.sendMessage(ChatColor.GREEN + "[ADMIN] Alle spelers zijn geheald & hersteld!");
+    }
+
     private void setupNightBewakerTraps() {
         bewakerTrapTargets.clear();
         for (UUID bewakerId : alivePlayers) {
@@ -527,7 +541,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         p.sendMessage(ChatColor.AQUA + "=== STAFF VS WOLVEN - Commando's ===");
         p.sendMessage(ChatColor.AQUA + "/ww " + ChatColor.WHITE + "- Bekijk alle commando's");
         p.sendMessage(ChatColor.AQUA + "/ww menu " + ChatColor.WHITE + "- Open het hoofdmenu");
-        p.sendMessage(ChatColor.AQUA + "/ww admin " + ChatColor.WHITE + "- Open het uitgebreide Admin Control Panel");
+        p.sendMessage(ChatColor.AQUA + "/ww admin " + ChatColor.WHITE + "- Open het Admin Control Panel");
         p.sendMessage(ChatColor.AQUA + "/ww spelers " + ChatColor.WHITE + "- Bekijk deelnemers en hun kleur");
         p.sendMessage(ChatColor.AQUA + "/ww start " + ChatColor.WHITE + "- Start een potje met rollen & kleuren");
         p.sendMessage(ChatColor.AQUA + "/ww stop " + ChatColor.WHITE + "- Stop het actieve potje");
@@ -1553,7 +1567,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                     ChatColor.GRAY + "Rol: " + roleLabel,
                     ChatColor.GRAY + "Kleur: " + c + colorLabel,
                     ChatColor.GRAY + "Status: " + statusLabel + ChatColor.YELLOW + extraStatus,
-                    ChatColor.AQUA + "Klik om te healen / beheren"
+                    ChatColor.AQUA + "Klik om speler te beheren"
             ));
             skull.setItemMeta(meta);
         }
@@ -1794,56 +1808,46 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         wolf.openInventory(gui);
     }
 
+    // Hoofdmenu /ww admin: alleen de 5 categorieknoppen + basisknoppen
     private void openAdminControlPanel(Player p) {
-        Inventory gui = Bukkit.createInventory(null, 45, ChatColor.DARK_AQUA + "Admin Control Panel");
-        fillLightBlueBackground(gui, 45);
+        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_AQUA + "Admin Control Panel");
+        fillLightBlueBackground(gui, 36);
 
         gui.setItem(4, createStyledItem(Material.BEACON, 2000,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "STAFF VS WOLVEN - Admin",
                 ChatColor.GRAY + "Dag: " + dayCounter + " | Fase: " + currentStage.getLabel(),
                 ChatColor.GRAY + "Timer: " + secondsLeft + "s | Chat mute: " + (globalChatMuted ? "AAN" : "UIT")));
 
-        // Submenu's & hoofdacties
+        // 5 hoofdcategorieën op rij 2
         gui.setItem(10, createStyledItem(Material.NAME_TAG, 2020,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "Spelers & Rollen",
-                ChatColor.GRAY + "Bekijk alle rollen in het potje en",
-                ChatColor.GRAY + "klik op een speler om te healen/beheren."));
+                ChatColor.GRAY + "Bekijk alle rollen en beheer spelers."));
 
-        gui.setItem(11, createStyledItem(Material.GOLDEN_APPLE, 2021,
-                ChatColor.GREEN + "" + ChatColor.BOLD + "Heal Alle Spelers",
-                ChatColor.GRAY + "Zet iedereen in SURVIVAL, 20 HP, vol eten",
-                ChatColor.GRAY + "en herstel uitgeschakelde/nacht-kill spelers."));
+        gui.setItem(12, createStyledItem(Material.GOLDEN_APPLE, 2021,
+                ChatColor.GREEN + "" + ChatColor.BOLD + "Healen & Herstellen",
+                ChatColor.GRAY + "Heal alle spelers of herstel één speler."));
 
-        gui.setItem(12, createStyledItem(Material.CLOCK, 2022,
-                ChatColor.AQUA + "" + ChatColor.BOLD + "Fases & Tijd Beheer",
-                ChatColor.GRAY + "Start elke fase, pas dagnummer aan",
-                ChatColor.GRAY + "en geef +30s of -30s op de timer."));
+        gui.setItem(13, createStyledItem(Material.CLOCK, 2022,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Fases & Tijd",
+                ChatColor.GRAY + "Start fases en pas timer/dag aan."));
 
-        gui.setItem(13, createStyledItem(Material.COMPASS, 2023,
-                ChatColor.AQUA + "" + ChatColor.BOLD + "Wereld, Huizen & Chat",
-                ChatColor.GRAY + "Teleporteer spelers naar huizen/kampvuur,",
-                ChatColor.GRAY + "beheer darkness/nametags en chat mute."));
+        gui.setItem(14, createStyledItem(Material.COMPASS, 2023,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Wereld & Chat",
+                ChatColor.GRAY + "Teleporteer spelers, mute chat & nachtzicht."));
 
-        gui.setItem(14, createStyledItem(Material.TNT, 2024,
+        gui.setItem(16, createStyledItem(Material.TNT, 2024,
                 ChatColor.GOLD + "" + ChatColor.BOLD + "Noodacties & Win",
-                ChatColor.GRAY + "Forceer win voor Goed/Slecht, voer",
-                ChatColor.GRAY + "verplichte nachtkill uit of reset rollen."));
+                ChatColor.GRAY + "Forceer winst, nachtkill of nieuw potje."));
 
-        // Snelle fase & timer knoppen op rij 3
-        gui.setItem(19, createStyledItem(Material.BLUE_CANDLE, 2001, ChatColor.AQUA + "Start Nacht (3m)"));
-        gui.setItem(20, createStyledItem(Material.SUNFLOWER, 2002, ChatColor.AQUA + "Start Dag Kletsen (1,5m)"));
-        gui.setItem(21, createStyledItem(Material.BOOKSHELF, 2014, ChatColor.AQUA + "Start Dag Vergaderen (1,5m)"));
-        gui.setItem(22, createStyledItem(Material.PAPER, 2013, ChatColor.AQUA + "Start Stemmen (30s)"));
-        gui.setItem(23, createStyledItem(Material.BELL, 2004, ChatColor.AQUA + "Start Stembus (15s)"));
-        gui.setItem(24, createStyledItem(Material.ANVIL, 2005, ChatColor.AQUA + "Start Rechtbank Speech (2m)"));
-        gui.setItem(25, createStyledItem(Material.EMERALD_BLOCK, 2006, ChatColor.AQUA + "Start Verdict Stemming"));
+        // Basisbediening op rij 3
+        gui.setItem(20, createStyledItem(Material.REPEATER, 2007,
+                ChatColor.AQUA + (timerPaused ? "Hervat Timer" : "Pauzeer Timer")));
+        gui.setItem(22, createStyledItem(Material.REDSTONE_BLOCK, 2008,
+                ChatColor.RED + "Stop Potje"));
+        gui.setItem(24, createStyledItem(Material.BARRIER, 1004,
+                ChatColor.RED + "Sluiten"));
 
-        // Onderste knoppen
-        gui.setItem(29, createStyledItem(Material.REPEATER, 2007, ChatColor.AQUA + (timerPaused ? "Hervat Timer" : "Pauzeer Timer")));
-        gui.setItem(31, createStyledItem(Material.REDSTONE_BLOCK, 2008, ChatColor.RED + "Stop Potje"));
-        gui.setItem(33, createStyledItem(Material.BARRIER, 1004, ChatColor.RED + "Sluiten"));
-
-        placeSelfHeadBottomRight(gui, p, 45);
+        placeSelfHeadBottomRight(gui, p, 36);
         p.openInventory(gui);
     }
 
@@ -1857,8 +1861,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 28, 29, 30, 31, 32, 33, 34
         };
 
-        List<UUID> allParticipants = new ArrayList<>();
-        allParticipants.addAll(playerColors.keySet());
+        List<UUID> allParticipants = new ArrayList<>(playerColors.keySet());
         for (Player online : Bukkit.getOnlinePlayers()) {
             if (!allParticipants.contains(online.getUniqueId())) {
                 allParticipants.add(online.getUniqueId());
@@ -1869,6 +1872,48 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         for (UUID uuid : allParticipants) {
             if (idx >= slots.length) break;
             gui.setItem(slots[idx++], createAdminPlayerRoleHeadItem(uuid));
+        }
+
+        gui.setItem(39, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Admin"));
+        gui.setItem(41, createStyledItem(Material.BARRIER, 1004, ChatColor.RED + "Sluiten"));
+        placeSelfHeadBottomRight(gui, p, 45);
+        p.openInventory(gui);
+    }
+
+    private void openAdminHealMenuGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 45, ChatColor.DARK_AQUA + "Admin - Healen & Herstellen");
+        fillLightBlueBackground(gui, 45);
+
+        gui.setItem(4, createStyledItem(Material.GOLDEN_APPLE, 2025,
+                ChatColor.GREEN + "" + ChatColor.BOLD + "Heal Alle Spelers",
+                ChatColor.GRAY + "Zet iedereen in SURVIVAL, 20 HP, vol eten",
+                ChatColor.GRAY + "en herstel uitgeschakelde/nacht-kill spelers."));
+
+        int[] slots = {
+                10, 11, 12, 13, 14, 15, 16,
+                19, 20, 21, 22, 23, 24, 25,
+                28, 29, 30, 31, 32, 33, 34
+        };
+
+        List<UUID> allParticipants = new ArrayList<>(playerColors.keySet());
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (!allParticipants.contains(online.getUniqueId())) {
+                allParticipants.add(online.getUniqueId());
+            }
+        }
+
+        int idx = 0;
+        for (UUID uuid : allParticipants) {
+            if (idx >= slots.length) break;
+            ItemStack skull = createAdminPlayerRoleHeadItem(uuid);
+            ItemMeta meta = skull.getItemMeta();
+            if (meta != null) {
+                meta.setLore(List.of(
+                        ChatColor.GREEN + "Klik om " + getNameSafe(uuid) + " direct te healen & reviven"
+                ));
+                skull.setItemMeta(meta);
+            }
+            gui.setItem(slots[idx++], skull);
         }
 
         gui.setItem(39, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Admin"));
@@ -1925,22 +1970,34 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     }
 
     private void openAdminTimeFlowGUI(Player p) {
-        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_AQUA + "Admin - Fases & Tijd");
-        fillLightBlueBackground(gui, 36);
+        Inventory gui = Bukkit.createInventory(null, 45, ChatColor.DARK_AQUA + "Admin - Fases & Tijd");
+        fillLightBlueBackground(gui, 45);
 
         gui.setItem(4, createStyledItem(Material.CLOCK, 2040,
                 ChatColor.AQUA + "Dag " + dayCounter + " | " + currentStage.getLabel(),
                 ChatColor.GRAY + "Resterend: " + secondsLeft + " seconden"));
 
-        gui.setItem(10, createStyledItem(Material.LIME_DYE, 2041, ChatColor.GREEN + "+30 Seconden"));
-        gui.setItem(11, createStyledItem(Material.PINK_DYE, 2042, ChatColor.RED + "-30 Seconden"));
-        gui.setItem(12, createStyledItem(Material.EMERALD, 2043, ChatColor.GREEN + "Dag +1"));
-        gui.setItem(13, createStyledItem(Material.COAL, 2044, ChatColor.YELLOW + "Dag -1"));
-        gui.setItem(14, createStyledItem(Material.OAK_DOOR, 2045, ChatColor.AQUA + "Terug naar Huis (30s)"));
-        gui.setItem(15, createStyledItem(Material.BELL, 2046, ChatColor.AQUA + "Volgende Fase Nu"));
+        // Alle fases op rij 2
+        gui.setItem(10, createStyledItem(Material.BLUE_CANDLE, 2001, ChatColor.AQUA + "Start Nacht (3m)"));
+        gui.setItem(11, createStyledItem(Material.OAK_DOOR, 2003, ChatColor.AQUA + "Start Terug naar Huis (30s)"));
+        gui.setItem(12, createStyledItem(Material.SUNFLOWER, 2002, ChatColor.AQUA + "Start Dag Kletsen (1,5m)"));
+        gui.setItem(13, createStyledItem(Material.BOOKSHELF, 2014, ChatColor.AQUA + "Start Dag Vergaderen (1,5m)"));
+        gui.setItem(14, createStyledItem(Material.PAPER, 2013, ChatColor.AQUA + "Start Stemmen (30s)"));
+        gui.setItem(15, createStyledItem(Material.BELL, 2004, ChatColor.AQUA + "Start Stembus (15s)"));
+        gui.setItem(16, createStyledItem(Material.ANVIL, 2005, ChatColor.AQUA + "Start Rechtbank Speech (2m)"));
 
-        gui.setItem(31, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Admin"));
-        placeSelfHeadBottomRight(gui, p, 36);
+        // Tijd, dag & verdict op rij 3
+        gui.setItem(19, createStyledItem(Material.EMERALD_BLOCK, 2006, ChatColor.AQUA + "Start Verdict Stemming"));
+        gui.setItem(20, createStyledItem(Material.LIME_DYE, 2041, ChatColor.GREEN + "+30 Seconden"));
+        gui.setItem(21, createStyledItem(Material.PINK_DYE, 2042, ChatColor.RED + "-30 Seconden"));
+        gui.setItem(22, createStyledItem(Material.EMERALD, 2043, ChatColor.GREEN + "Dag +1"));
+        gui.setItem(23, createStyledItem(Material.COAL, 2044, ChatColor.YELLOW + "Dag -1"));
+        gui.setItem(24, createStyledItem(Material.REPEATER, 2007, ChatColor.AQUA + (timerPaused ? "Hervat Timer" : "Pauzeer Timer")));
+        gui.setItem(25, createStyledItem(Material.COMPASS, 2046, ChatColor.AQUA + "Volgende Fase Nu"));
+
+        gui.setItem(39, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Admin"));
+        gui.setItem(41, createStyledItem(Material.BARRIER, 1004, ChatColor.RED + "Sluiten"));
+        placeSelfHeadBottomRight(gui, p, 45);
         p.openInventory(gui);
     }
 
@@ -1950,7 +2007,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
         gui.setItem(10, createStyledItem(Material.CAMPFIRE, 2050,
                 ChatColor.GOLD + "Alle Levende Spelers -> Kampvuur",
-                ChatColor.GRAY + "Teleporteert levende spelers naar jouw huidige plek/kampvuur."));
+                ChatColor.GRAY + "Teleporteert levende spelers naar jouw huidige plek."));
 
         gui.setItem(11, createStyledItem(Material.OAK_DOOR, 2051,
                 ChatColor.AQUA + "Alle Levende Spelers -> Huis",
@@ -1960,11 +2017,11 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 ChatColor.YELLOW + (globalChatMuted ? "Unmute Globale Chat" : "Mute Globale Chat"),
                 ChatColor.GRAY + "Schakelt chat voor niet-admins aan of uit."));
 
-        gui.setItem(13, createStyledItem(Material.BLACK_WOOL, 2053,
+        gui.setItem(14, createStyledItem(Material.BLACK_WOOL, 2053,
                 ChatColor.DARK_GRAY + "Forceer Nacht Darkness & Namen Uit",
                 ChatColor.GRAY + "Past nachtzicht en verborgen nametags direct toe."));
 
-        gui.setItem(14, createStyledItem(Material.WHITE_WOOL, 2054,
+        gui.setItem(15, createStyledItem(Material.WHITE_WOOL, 2054,
                 ChatColor.WHITE + "Reset Darkness & Namen Aan",
                 ChatColor.GRAY + "Verwijdert darkness en zet nametags weer zichtbaar."));
 
@@ -1989,11 +2046,11 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 ChatColor.GOLD + "" + ChatColor.BOLD + "Voer Verplichte Nachtkill Uit",
                 ChatColor.GRAY + "Kiest nu direct een willekeurig slachtoffer als wolven nog niet killden."));
 
-        gui.setItem(13, createStyledItem(Material.SPYGLASS, 2063,
+        gui.setItem(14, createStyledItem(Material.SPYGLASS, 2063,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "Print Alle Rollen in Chat",
                 ChatColor.GRAY + "Stuurt een overzicht van alle spelers en rollen naar jou."));
 
-        gui.setItem(14, createStyledItem(Material.FIREWORK_ROCKET, 2064,
+        gui.setItem(15, createStyledItem(Material.FIREWORK_ROCKET, 2064,
                 ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "Nieuw Potje Starten",
                 ChatColor.GRAY + "Deelt rollen & kleuren opnieuw uit en start Nacht 1."));
 
@@ -2135,6 +2192,30 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             return;
         }
 
+        if (title.equals("Admin - Healen & Herstellen")) {
+            if (!isAdmin(p)) return;
+            if (plainName.equals("Heal Alle Spelers")) {
+                adminHealAllPlayers(p);
+                openAdminHealMenuGUI(p);
+                return;
+            }
+            for (UUID uuid : playerColors.keySet()) {
+                if (getNameSafe(uuid).equalsIgnoreCase(plainName)) {
+                    adminHealAndRestorePlayer(p, uuid);
+                    openAdminHealMenuGUI(p);
+                    return;
+                }
+            }
+            for (Player online : Bukkit.getOnlinePlayers()) {
+                if (online.getName().equalsIgnoreCase(plainName)) {
+                    adminHealAndRestorePlayer(p, online.getUniqueId());
+                    openAdminHealMenuGUI(p);
+                    return;
+                }
+            }
+            return;
+        }
+
         if (title.startsWith("Admin Speler:")) {
             if (!isAdmin(p)) return;
             UUID targetId = adminSelectedTarget.get(p.getUniqueId());
@@ -2197,11 +2278,19 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         if (title.equals("Admin - Fases & Tijd")) {
             if (!isAdmin(p)) return;
             switch (plainName) {
+                case "Start Nacht (3m)" -> { if (!gameActive) startGame(p); switchToNight(); openAdminTimeFlowGUI(p); }
+                case "Start Terug naar Huis (30s)" -> { if (gameActive) switchToReturnHomePhase(); openAdminTimeFlowGUI(p); }
+                case "Start Dag Kletsen (1,5m)" -> { if (!gameActive) startGame(p); switchToDayChatting(); openAdminTimeFlowGUI(p); }
+                case "Start Dag Vergaderen (1,5m)" -> { if (gameActive) switchToDayMeeting(); openAdminTimeFlowGUI(p); }
+                case "Start Stemmen (30s)" -> { if (gameActive) switchToDayVoting(); openAdminTimeFlowGUI(p); }
+                case "Start Stembus (15s)" -> { if (gameActive) startBallotWait(); openAdminTimeFlowGUI(p); }
+                case "Start Rechtbank Speech (2m)" -> { if (gameActive) startCourtSpeech(); openAdminTimeFlowGUI(p); }
+                case "Start Verdict Stemming" -> { if (gameActive) startVerdictVoting(); openAdminTimeFlowGUI(p); }
                 case "+30 Seconden" -> { secondsLeft += 30; p.sendMessage(ChatColor.AQUA + "[ADMIN] +30s toegevoegd."); openAdminTimeFlowGUI(p); }
                 case "-30 Seconden" -> { secondsLeft = Math.max(1, secondsLeft - 30); p.sendMessage(ChatColor.AQUA + "[ADMIN] -30s aangepast."); openAdminTimeFlowGUI(p); }
                 case "Dag +1" -> { dayCounter++; p.sendMessage(ChatColor.AQUA + "[ADMIN] Dag is nu " + dayCounter + "."); openAdminTimeFlowGUI(p); }
                 case "Dag -1" -> { dayCounter = Math.max(1, dayCounter - 1); p.sendMessage(ChatColor.AQUA + "[ADMIN] Dag is nu " + dayCounter + "."); openAdminTimeFlowGUI(p); }
-                case "Terug naar Huis (30s)" -> { if (gameActive) switchToReturnHomePhase(); openAdminTimeFlowGUI(p); }
+                case "Hervat Timer", "Pauzeer Timer" -> { timerPaused = !timerPaused; openAdminTimeFlowGUI(p); }
                 case "Volgende Fase Nu" -> {
                     if (gameActive) {
                         secondsLeft = 1;
@@ -2287,30 +2376,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
             switch (plainName) {
                 case "Spelers & Rollen" -> openAdminRolesOverviewGUI(p);
-                case "Heal Alle Spelers" -> {
-                    for (UUID id : new HashSet<>(playerColors.keySet())) {
-                        adminHealAndRestorePlayer(p, id);
-                    }
-                    for (Player online : Bukkit.getOnlinePlayers()) {
-                        if (!playerColors.containsKey(online.getUniqueId())) {
-                            online.setGameMode(GameMode.SURVIVAL);
-                            online.setHealth(20.0);
-                            online.setFoodLevel(20);
-                        }
-                    }
-                    p.sendMessage(ChatColor.GREEN + "[ADMIN] Alle spelers zijn geheald & hersteld!");
-                }
-                case "Fases & Tijd Beheer" -> openAdminTimeFlowGUI(p);
-                case "Wereld, Huizen & Chat" -> openAdminWorldChatGUI(p);
+                case "Healen & Herstellen" -> openAdminHealMenuGUI(p);
+                case "Fases & Tijd" -> openAdminTimeFlowGUI(p);
+                case "Wereld & Chat" -> openAdminWorldChatGUI(p);
                 case "Noodacties & Win" -> openAdminEmergencyGUI(p);
-                case "Start Nacht (3m)" -> { if (!gameActive) startGame(p); switchToNight(); openAdminControlPanel(p); }
-                case "Start Terug naar Huis (30s)" -> { if (gameActive) switchToReturnHomePhase(); openAdminControlPanel(p); }
-                case "Start Dag Kletsen (1,5m)" -> { if (!gameActive) startGame(p); switchToDayChatting(); openAdminControlPanel(p); }
-                case "Start Dag Vergaderen (1,5m)" -> { if (gameActive) switchToDayMeeting(); openAdminControlPanel(p); }
-                case "Start Stemmen (30s)" -> { if (gameActive) switchToDayVoting(); openAdminControlPanel(p); }
-                case "Start Stembus (15s)" -> { if (gameActive) startBallotWait(); openAdminControlPanel(p); }
-                case "Start Rechtbank Speech (2m)" -> { if (gameActive) startCourtSpeech(); openAdminControlPanel(p); }
-                case "Start Verdict Stemming" -> { if (gameActive) startVerdictVoting(); openAdminControlPanel(p); }
                 case "Hervat Timer", "Pauzeer Timer" -> { timerPaused = !timerPaused; openAdminControlPanel(p); }
                 case "Stop Potje" -> { p.closeInventory(); endGame(ChatColor.AQUA + "Potje gestopt door Admin."); }
             }
