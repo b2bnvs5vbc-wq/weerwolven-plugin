@@ -34,6 +34,7 @@ import java.util.*;
 public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExecutor {
 
     private static final String WEERWOLVEN_WORLD_NAME = "Weerwolven";
+    private static final int MIN_PLAYERS_FOR_BEWAKER = 6;
 
     public enum TeamType {
         GOED("Goed", ChatColor.GREEN, Material.EMERALD),
@@ -118,13 +119,16 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         OMA("Oma", TeamType.GOED,
                 "Gebruik /ww oma <naam> en loop echt naar dat huis toe. Is het een wolf, dan ga je direct dood. "
                         + "Komen wolven naar het huis waar jij verstopt zit, dan ga je NIET dood omdat je goed verstopt bent."),
-        NAR("Nar", TeamType.GOED, "Wil bij een stemming worden weggestemd om zelf direct te winnen."),
         BUILDER("Builder", TeamType.GOED, "Kan maximaal 1x per spel een speler beschermen (/ww bouw <speler>) tegen 1 aanval."),
+        BEWAKER("Bewaker", TeamType.GOED,
+                "Alleen vanaf 6+ spelers. Zet elke nacht een val neer (of kies /ww val <naam>). "
+                        + "Als een wolf naar dat huis komt en /ww kill <naam> doet, sterft de wolf en wordt het direct dag."),
 
         WEERWOLF("Weerwolf", TeamType.SLECHT, "MOET elke nacht iemand vermoorden: ga met /ww kill naar het huis en gebruik /ww vermoord <naam>."),
         PRAATWOLF("Praatwolf", TeamType.SLECHT, "Weerwolf die elke nacht iemand MOET vermoorden (/ww kill + /ww vermoord <naam>) en bij vergaderen een geheim woord gebruikt."),
         OPPERWOLF("Opperwolf", TeamType.SLECHT, "Leider van de wolven; MOET elke nacht iemand vermoorden (/ww kill + /ww vermoord <naam>) en kan 1x iemand bijten (/ww bijt <speler>)."),
 
+        NAR("Nar", TeamType.NEUTRAAL, "Wil bij een stemming worden weggestemd om zelf direct te winnen."),
         CREEPER("Creeper", TeamType.NEUTRAAL, "Neemt bij uitschakeling een willekeurige andere speler mee."),
         KILLER("Killer", TeamType.NEUTRAAL, "Krijgt een doelwit en wint direct als dat doelwit wordt weggestemd."),
         SABOTEUR("Saboteur", TeamType.NEUTRAAL, "Laat een speler (/ww saboteer <speler>) niet praten en niet stemmen.");
@@ -172,12 +176,18 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     private final Map<UUID, Integer> extraVotes = new HashMap<>();
     private final Set<UUID> protectedPlayers = new HashSet<>();
 
+    // Bewaker val per nacht: bewakerId -> doelwitId (huis waar de val staat)
+    private final Map<UUID, UUID> bewakerTrapTargets = new HashMap<>();
+
     // Secret wolf kills during night: player goes straight to spectator, resolved at dawn
     private final Set<UUID> nightKilledPlayers = new HashSet<>();
     private boolean wolfKilledThisNight = false;
 
     // Pending murder confirmation per wolf (/ww vermoord <naam>)
     private final Map<UUID, UUID> pendingMurderConfirm = new HashMap<>();
+
+    // Admin selected target per admin UUID
+    private final Map<UUID, UUID> adminSelectedTarget = new HashMap<>();
 
     // Verdict vote
     private final Map<UUID, Boolean> verdictVotes = new HashMap<>();
@@ -186,6 +196,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
     private boolean gameActive = false;
     private boolean timerPaused = false;
+    private boolean globalChatMuted = false;
     private Stage currentStage = Stage.GEEN;
     private int dayCounter = 1;
     private int secondsLeft = 0;
@@ -229,6 +240,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         scheduledTasks.add(task);
     }
 
+    private boolean isAdmin(Player p) {
+        return p.isOp() || p.hasPermission("weerwolven.admin");
+    }
+
     private boolean isWolfRole(Role role) {
         return role == Role.WEERWOLF || role == Role.PRAATWOLF || role == Role.OPPERWOLF;
     }
@@ -252,6 +267,87 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 }
             }
         }
+    }
+
+    private void adminHealAndRestorePlayer(Player admin, UUID targetId) {
+        eliminatedPlayers.remove(targetId);
+        nightKilledPlayers.remove(targetId);
+        sabotagedPlayers.remove(targetId);
+        alivePlayers.add(targetId);
+
+        Player target = Bukkit.getPlayer(targetId);
+        if (target != null) {
+            target.setGameMode(GameMode.SURVIVAL);
+            target.setHealth(20.0);
+            target.setFoodLevel(20);
+            target.removePotionEffect(PotionEffectType.DARKNESS);
+            if (currentStage == Stage.NACHT && !isWolfOrGrandma(playerRoles.get(targetId))) {
+                target.addPotionEffect(new PotionEffect(PotionEffectType.DARKNESS, Math.max(20, secondsLeft) * 20 + 100, 1, false, false, false));
+                playSuspenseNightSound(target);
+            }
+            target.sendMessage(ChatColor.GREEN + "Een admin heeft jou volledig geheald en hersteld!");
+        }
+        admin.sendMessage(ChatColor.AQUA + "[ADMIN] " + getNameSafe(targetId) + " is volledig geheald & hersteld.");
+    }
+
+    private void setupNightBewakerTraps() {
+        bewakerTrapTargets.clear();
+        for (UUID bewakerId : alivePlayers) {
+            if (playerRoles.get(bewakerId) != Role.BEWAKER) continue;
+
+            List<UUID> candidates = new ArrayList<>();
+            for (UUID candidateId : alivePlayers) {
+                if (!candidateId.equals(bewakerId)) {
+                    candidates.add(candidateId);
+                }
+            }
+            if (candidates.isEmpty()) continue;
+
+            UUID randomTargetId = candidates.get(random.nextInt(candidates.size()));
+            bewakerTrapTargets.put(bewakerId, randomTargetId);
+
+            Player bewaker = Bukkit.getPlayer(bewakerId);
+            if (bewaker != null && !isPlayerEliminatedOrDead(bewaker)) {
+                bewaker.sendMessage(ChatColor.AQUA + "[BEWAKER] Je hebt vannacht automatisch een val gezet bij het huis van "
+                        + ChatColor.WHITE + getNameSafe(randomTargetId) + ChatColor.AQUA + ". Gebruik /ww val <naam> om een ander doelwit te bewaken.");
+            }
+        }
+    }
+
+    private boolean triggerBewakerTrapIfPresent(Player wolf, UUID targetId) {
+        UUID triggeredBewakerId = null;
+        for (Map.Entry<UUID, UUID> entry : bewakerTrapTargets.entrySet()) {
+            if (entry.getValue().equals(targetId) && alivePlayers.contains(entry.getKey())) {
+                triggeredBewakerId = entry.getKey();
+                break;
+            }
+        }
+
+        if (triggeredBewakerId == null) {
+            return false;
+        }
+
+        bewakerTrapTargets.remove(triggeredBewakerId);
+        wolfKilledThisNight = true;
+
+        String targetName = getNameSafe(targetId);
+        String wolfName = wolf.getName();
+
+        Player bewaker = Bukkit.getPlayer(triggeredBewakerId);
+        if (bewaker != null) {
+            bewaker.sendMessage(ChatColor.GREEN + "[BEWAKER] Jouw val bij het huis van " + targetName
+                    + " is afgegaan! Weerwolf " + wolfName + " is uitgeschakeld en het wordt dag.");
+        }
+
+        wolf.sendMessage(ChatColor.DARK_RED + "Je liep in de val van de Bewaker bij het huis van " + targetName + "!");
+        eliminatePlayer(wolf.getUniqueId(), "In de val gelopen van de Bewaker bij " + targetName, false);
+
+        if (gameActive && currentStage == Stage.NACHT) {
+            stopCycleTask();
+            sendAliveMessage(ChatColor.GOLD + "Een val van de Bewaker is afgegaan! De nacht breekt direct af en het wordt dag.");
+            switchToDayChatting();
+        }
+        return true;
     }
 
     private void performNightKill(Player wolf, Player target) {
@@ -431,13 +527,15 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         p.sendMessage(ChatColor.AQUA + "=== STAFF VS WOLVEN - Commando's ===");
         p.sendMessage(ChatColor.AQUA + "/ww " + ChatColor.WHITE + "- Bekijk alle commando's");
         p.sendMessage(ChatColor.AQUA + "/ww menu " + ChatColor.WHITE + "- Open het hoofdmenu");
+        p.sendMessage(ChatColor.AQUA + "/ww admin " + ChatColor.WHITE + "- Open het uitgebreide Admin Control Panel");
         p.sendMessage(ChatColor.AQUA + "/ww spelers " + ChatColor.WHITE + "- Bekijk deelnemers en hun kleur");
         p.sendMessage(ChatColor.AQUA + "/ww start " + ChatColor.WHITE + "- Start een potje met rollen & kleuren");
         p.sendMessage(ChatColor.AQUA + "/ww stop " + ChatColor.WHITE + "- Stop het actieve potje");
         p.sendMessage(ChatColor.AQUA + "/ww stem <speler> " + ChatColor.WHITE + "- Breng tijdens de stemfase je stem uit");
         p.sendMessage(ChatColor.AQUA + "/ww skip " + ChatColor.WHITE + "- Sla je stem over");
-        p.sendMessage(ChatColor.AQUA + "/ww kill " + ChatColor.GRAY + "(Weerwolven 's nachts - open huizen-menu & teleporteer)");
+        p.sendMessage(ChatColor.AQUA + "/ww kill [naam] " + ChatColor.GRAY + "(Weerwolven 's nachts - open huizen-menu / teleporteer of kill <naam>)");
         p.sendMessage(ChatColor.AQUA + "/ww vermoord <naam> " + ChatColor.GRAY + "(Weerwolven 's nachts - open bevestigingsmenu JA/NEE; verplicht 1 kill per nacht)");
+        p.sendMessage(ChatColor.AQUA + "/ww val <naam> " + ChatColor.GRAY + "(Bewaker 's nachts - bewaak een speler met een val)");
         p.sendMessage(ChatColor.AQUA + "/ww genees <speler> " + ChatColor.GRAY + "(Dokter - 1x per spel)");
         p.sendMessage(ChatColor.AQUA + "/ww raaf <speler> " + ChatColor.GRAY + "(Raaf)");
         p.sendMessage(ChatColor.AQUA + "/ww oma <speler> " + ChatColor.GRAY + "(Oma)");
@@ -470,7 +568,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 return true;
             }
             case "admin" -> {
-                if (!p.isOp() && !p.hasPermission("weerwolven.admin")) {
+                if (!isAdmin(p)) {
                     p.sendMessage(ChatColor.RED + "Geen toegang.");
                     return true;
                 }
@@ -489,14 +587,57 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 endGame(ChatColor.AQUA + "Het potje STAFF VS WOLVEN is gestopt door " + p.getName() + ".");
                 return true;
             }
+            case "val" -> {
+                if (!gameActive || currentStage != Stage.NACHT) {
+                    p.sendMessage(ChatColor.RED + "Je kunt /ww val alleen in de nacht gebruiken.");
+                    return true;
+                }
+                if (!hasRole(p, Role.BEWAKER) || isPlayerEliminatedOrDead(p)) {
+                    p.sendMessage(ChatColor.RED + "Alleen de Bewaker kan /ww val gebruiken.");
+                    return true;
+                }
+                if (args.length < 2) {
+                    p.sendMessage(ChatColor.AQUA + "Gebruik: /ww val <naam>");
+                    return true;
+                }
+                Player target = Bukkit.getPlayer(args[1]);
+                if (target == null || !alivePlayers.contains(target.getUniqueId()) || nightKilledPlayers.contains(target.getUniqueId())) {
+                    p.sendMessage(ChatColor.RED + "Ongeldige of niet-levende speler.");
+                    return true;
+                }
+                if (target.getUniqueId().equals(p.getUniqueId())) {
+                    p.sendMessage(ChatColor.RED + "Je kunt geen val bij je eigen huis plaatsen.");
+                    return true;
+                }
+                bewakerTrapTargets.put(p.getUniqueId(), target.getUniqueId());
+                p.sendMessage(ChatColor.AQUA + "Je hebt " + target.getName() + " bewaakt door een val bij dat huis te plaatsen!");
+                return true;
+            }
             case "kill" -> {
                 if (!gameActive || currentStage != Stage.NACHT) {
-                    p.sendMessage(ChatColor.RED + "Je kunt het /ww kill menu alleen in de nacht openen.");
+                    p.sendMessage(ChatColor.RED + "Je kunt /ww kill alleen in de nacht gebruiken.");
                     return true;
                 }
                 Role r = playerRoles.get(p.getUniqueId());
                 if (!isWolfRole(r) || isPlayerEliminatedOrDead(p)) {
-                    p.sendMessage(ChatColor.RED + "Alleen levende weerwolven kunnen dit menu 's nachts openen.");
+                    p.sendMessage(ChatColor.RED + "Alleen levende weerwolven kunnen /ww kill gebruiken.");
+                    return true;
+                }
+                if (args.length >= 2) {
+                    Player target = Bukkit.getPlayer(args[1]);
+                    if (target == null || !alivePlayers.contains(target.getUniqueId()) || nightKilledPlayers.contains(target.getUniqueId())) {
+                        p.sendMessage(ChatColor.RED + "Ongeldige of niet-levende speler.");
+                        return true;
+                    }
+                    if (target.getUniqueId().equals(p.getUniqueId())) {
+                        p.sendMessage(ChatColor.RED + "Je kunt jezelf niet aanvallen.");
+                        return true;
+                    }
+                    if (triggerBewakerTrapIfPresent(p, target.getUniqueId())) {
+                        return true;
+                    }
+                    pendingMurderConfirm.put(p.getUniqueId(), target.getUniqueId());
+                    openMurderConfirmGUI(p, target);
                     return true;
                 }
                 openWolfKillTargetGUI(p);
@@ -523,6 +664,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 }
                 if (target.getUniqueId().equals(p.getUniqueId())) {
                     p.sendMessage(ChatColor.RED + "Je kunt jezelf niet vermoorden.");
+                    return true;
+                }
+                if (triggerBewakerTrapIfPresent(p, target.getUniqueId())) {
                     return true;
                 }
                 pendingMurderConfirm.put(p.getUniqueId(), target.getUniqueId());
@@ -679,11 +823,9 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         Collections.shuffle(regularWolves, random);
 
         if (playerCount <= 6) {
-            // 1-6 spelers: 1 wolf
             List<Role> singleWolfOptions = new ArrayList<>(List.of(Role.WEERWOLF, Role.PRAATWOLF, Role.OPPERWOLF));
             wolvesChosen.add(singleWolfOptions.get(random.nextInt(singleWolfOptions.size())));
         } else {
-            // > 6 spelers: OF 2 wolven, OF 1 opperwolf (want die maakt er 2 met /ww bijt)
             if (random.nextBoolean()) {
                 wolvesChosen.add(Role.OPPERWOLF);
             } else {
@@ -693,10 +835,14 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         }
 
         int neutralCount = (playerCount <= 6) ? random.nextInt(2) : (1 + random.nextInt(2));
-        List<Role> neutralsAvailable = new ArrayList<>(List.of(Role.CREEPER, Role.KILLER, Role.SABOTEUR));
+        List<Role> neutralsAvailable = new ArrayList<>(List.of(Role.NAR, Role.CREEPER, Role.KILLER, Role.SABOTEUR));
+
         List<Role> goodsAvailable = new ArrayList<>(List.of(
-                Role.DORPELING, Role.DOKTER, Role.BURGEMEESTER, Role.RAAF, Role.OMA, Role.NAR, Role.BUILDER
+                Role.DORPELING, Role.DOKTER, Role.BURGEMEESTER, Role.RAAF, Role.OMA, Role.BUILDER
         ));
+        if (playerCount >= MIN_PLAYERS_FOR_BEWAKER) {
+            goodsAvailable.add(Role.BEWAKER);
+        }
 
         Collections.shuffle(neutralsAvailable, random);
         Collections.shuffle(goodsAvailable, random);
@@ -757,6 +903,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
         gameActive = true;
         timerPaused = false;
+        globalChatMuted = false;
         dayCounter = 1;
         accusedPlayerId = null;
         accusedDisplayName = null;
@@ -776,6 +923,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         opperwolfUsed.clear();
         extraVotes.clear();
         protectedPlayers.clear();
+        bewakerTrapTargets.clear();
         verdictVotes.clear();
         nightKilledPlayers.clear();
         pendingMurderConfirm.clear();
@@ -853,6 +1001,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             }
         }
 
+        setupNightBewakerTraps();
         applyNightDarknessAndMusic();
 
         sendAliveMessage(ChatColor.AQUA + "=== NACHT " + dayCounter + " (3 min) ===");
@@ -930,6 +1079,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         votes.clear();
         skippedVotes.clear();
         pendingMurderConfirm.clear();
+        bewakerTrapTargets.clear();
 
         clearNightEffectsAndMusic();
         setNameTagsHidden(false);
@@ -1222,12 +1372,14 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         nightKilledPlayers.remove(id);
         alivePlayers.add(id);
         target.setGameMode(GameMode.SURVIVAL);
+        target.setHealth(20.0);
+        target.setFoodLevel(20);
         if (currentStage == Stage.NACHT && !isWolfOrGrandma(playerRoles.get(id))) {
             target.addPotionEffect(new PotionEffect(PotionEffectType.DARKNESS, secondsLeft * 20 + 100, 1, false, false, false));
             playSuspenseNightSound(target);
         }
-        target.sendMessage(ChatColor.AQUA + "De Dokter heeft je weer tot leven gewekt!");
-        sendAliveMessage(ChatColor.AQUA + target.getName() + " is weer tot leven gewekt door de Dokter!");
+        target.sendMessage(ChatColor.AQUA + "Je bent weer tot leven gewekt!");
+        sendAliveMessage(ChatColor.AQUA + target.getName() + " is weer tot leven gewekt!");
     }
 
     private void checkKillerWin(UUID votedOutId, String votedOutName) {
@@ -1320,6 +1472,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     private void endGame(String message) {
         gameActive = false;
         timerPaused = false;
+        globalChatMuted = false;
         currentStage = Stage.GEEN;
         stopCycleTask();
         cancelScheduledTasks();
@@ -1366,6 +1519,41 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             meta.setDisplayName(c + "" + ChatColor.BOLD + name);
             meta.setLore(List.of(
                     ChatColor.GRAY + "Kleur: " + c + colorLabel
+            ));
+            skull.setItemMeta(meta);
+        }
+        return skull;
+    }
+
+    private ItemStack createAdminPlayerRoleHeadItem(UUID uuid) {
+        String name = getNameSafe(uuid);
+        PlayerColor color = playerColors.get(uuid);
+        Role role = playerRoles.get(uuid);
+
+        ChatColor c = color != null ? color.getChatColor() : ChatColor.AQUA;
+        String colorLabel = color != null ? color.getDisplayName() : "Geen";
+        String roleLabel = role != null ? role.getTeam().getColor() + role.getName() : ChatColor.GRAY + "Geen rol";
+        String statusLabel = nightKilledPlayers.contains(uuid)
+                ? ChatColor.RED + "Nacht-kill (Spectator)"
+                : (alivePlayers.contains(uuid) ? ChatColor.GREEN + "Levend" : ChatColor.RED + "Uitgeschakeld");
+        String extraStatus = (sabotagedPlayers.contains(uuid) ? " | Gesaboteerd" : "")
+                + (protectedPlayers.contains(uuid) ? " | Beschermd" : "");
+
+        ItemStack skull = new ItemStack(Material.PLAYER_HEAD);
+        SkullMeta meta = (SkullMeta) skull.getItemMeta();
+        if (meta != null) {
+            Player onlineTarget = Bukkit.getPlayer(uuid);
+            if (onlineTarget != null) {
+                meta.setOwningPlayer(onlineTarget);
+            } else {
+                meta.setOwningPlayer(Bukkit.getOfflinePlayer(uuid));
+            }
+            meta.setDisplayName(c + "" + ChatColor.BOLD + name);
+            meta.setLore(List.of(
+                    ChatColor.GRAY + "Rol: " + roleLabel,
+                    ChatColor.GRAY + "Kleur: " + c + colorLabel,
+                    ChatColor.GRAY + "Status: " + statusLabel + ChatColor.YELLOW + extraStatus,
+                    ChatColor.AQUA + "Klik om te healen / beheren"
             ));
             skull.setItemMeta(meta);
         }
@@ -1449,7 +1637,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         gui.setItem(10, createStyledItem(Material.BLUE_CANDLE, 1008,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "1. Nacht (3m) & Terug naar Huis (30s)",
                 ChatColor.GRAY + "Wolven MOETEN elke nacht 1 speler vermoorden:",
-                ChatColor.GRAY + "/ww kill (teleporteer) + /ww vermoord <naam>."));
+                ChatColor.GRAY + "/ww kill + /ww vermoord <naam> (pas op voor Bewaker-vallen!)."));
 
         gui.setItem(13, createStyledItem(Material.SUNFLOWER, 1009,
                 ChatColor.AQUA + "" + ChatColor.BOLD + "2. Dag: Kletsen (1,5m) & Vergaderen (1,5m)",
@@ -1493,7 +1681,7 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
         int[] roleSlots = {
                 10, 11, 12, 13, 14, 15, 16,
-                19, 20, 21, 22, 23, 24
+                19, 20, 21, 22, 23, 24, 25
         };
 
         Role[] roles = Role.values();
@@ -1607,28 +1795,210 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
     }
 
     private void openAdminControlPanel(Player p) {
-        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_AQUA + "Admin Control Panel");
-        fillLightBlueBackground(gui, 36);
+        Inventory gui = Bukkit.createInventory(null, 45, ChatColor.DARK_AQUA + "Admin Control Panel");
+        fillLightBlueBackground(gui, 45);
 
         gui.setItem(4, createStyledItem(Material.BEACON, 2000,
-                ChatColor.AQUA + "Status: STAFF VS WOLVEN",
-                ChatColor.GRAY + "Fase: " + currentStage.getLabel() + " | Timer: " + secondsLeft + "s"));
+                ChatColor.AQUA + "" + ChatColor.BOLD + "STAFF VS WOLVEN - Admin",
+                ChatColor.GRAY + "Dag: " + dayCounter + " | Fase: " + currentStage.getLabel(),
+                ChatColor.GRAY + "Timer: " + secondsLeft + "s | Chat mute: " + (globalChatMuted ? "AAN" : "UIT")));
 
-        gui.setItem(10, createStyledItem(Material.BLUE_CANDLE, 2001, ChatColor.AQUA + "Start Nacht (3m)"));
-        gui.setItem(11, createStyledItem(Material.OAK_DOOR, 2003, ChatColor.AQUA + "Start Terug naar Huis (30s)"));
-        gui.setItem(12, createStyledItem(Material.SUNFLOWER, 2002, ChatColor.AQUA + "Start Dag Kletsen (1,5m)"));
-        gui.setItem(13, createStyledItem(Material.BOOKSHELF, 2014, ChatColor.AQUA + "Start Dag Vergaderen (1,5m)"));
-        gui.setItem(14, createStyledItem(Material.PAPER, 2013, ChatColor.AQUA + "Start Stemmen (30s)"));
-        gui.setItem(15, createStyledItem(Material.BELL, 2004, ChatColor.AQUA + "Start Stembus (15s)"));
-        gui.setItem(16, createStyledItem(Material.ANVIL, 2005, ChatColor.AQUA + "Start Rechtbank Speech (2m)"));
-        gui.setItem(22, createStyledItem(Material.EMERALD_BLOCK, 2006, ChatColor.AQUA + "Start Verdict Stemming"));
+        // Submenu's & hoofdacties
+        gui.setItem(10, createStyledItem(Material.NAME_TAG, 2020,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Spelers & Rollen",
+                ChatColor.GRAY + "Bekijk alle rollen in het potje en",
+                ChatColor.GRAY + "klik op een speler om te healen/beheren."));
 
-        gui.setItem(19, createStyledItem(Material.PLAYER_HEAD, 2012, ChatColor.AQUA + "Bekijk Deelnemers"));
-        gui.setItem(20, createStyledItem(Material.REPEATER, 2007, ChatColor.AQUA + (timerPaused ? "Hervat Timer" : "Pauzeer Timer")));
-        gui.setItem(21, createStyledItem(Material.REDSTONE_BLOCK, 2008, ChatColor.RED + "Stop Potje"));
+        gui.setItem(11, createStyledItem(Material.GOLDEN_APPLE, 2021,
+                ChatColor.GREEN + "" + ChatColor.BOLD + "Heal Alle Spelers",
+                ChatColor.GRAY + "Zet iedereen in SURVIVAL, 20 HP, vol eten",
+                ChatColor.GRAY + "en herstel uitgeschakelde/nacht-kill spelers."));
 
-        gui.setItem(31, createStyledItem(Material.BARRIER, 1004, ChatColor.RED + "Sluiten"));
+        gui.setItem(12, createStyledItem(Material.CLOCK, 2022,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Fases & Tijd Beheer",
+                ChatColor.GRAY + "Start elke fase, pas dagnummer aan",
+                ChatColor.GRAY + "en geef +30s of -30s op de timer."));
 
+        gui.setItem(13, createStyledItem(Material.COMPASS, 2023,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Wereld, Huizen & Chat",
+                ChatColor.GRAY + "Teleporteer spelers naar huizen/kampvuur,",
+                ChatColor.GRAY + "beheer darkness/nametags en chat mute."));
+
+        gui.setItem(14, createStyledItem(Material.TNT, 2024,
+                ChatColor.GOLD + "" + ChatColor.BOLD + "Noodacties & Win",
+                ChatColor.GRAY + "Forceer win voor Goed/Slecht, voer",
+                ChatColor.GRAY + "verplichte nachtkill uit of reset rollen."));
+
+        // Snelle fase & timer knoppen op rij 3
+        gui.setItem(19, createStyledItem(Material.BLUE_CANDLE, 2001, ChatColor.AQUA + "Start Nacht (3m)"));
+        gui.setItem(20, createStyledItem(Material.SUNFLOWER, 2002, ChatColor.AQUA + "Start Dag Kletsen (1,5m)"));
+        gui.setItem(21, createStyledItem(Material.BOOKSHELF, 2014, ChatColor.AQUA + "Start Dag Vergaderen (1,5m)"));
+        gui.setItem(22, createStyledItem(Material.PAPER, 2013, ChatColor.AQUA + "Start Stemmen (30s)"));
+        gui.setItem(23, createStyledItem(Material.BELL, 2004, ChatColor.AQUA + "Start Stembus (15s)"));
+        gui.setItem(24, createStyledItem(Material.ANVIL, 2005, ChatColor.AQUA + "Start Rechtbank Speech (2m)"));
+        gui.setItem(25, createStyledItem(Material.EMERALD_BLOCK, 2006, ChatColor.AQUA + "Start Verdict Stemming"));
+
+        // Onderste knoppen
+        gui.setItem(29, createStyledItem(Material.REPEATER, 2007, ChatColor.AQUA + (timerPaused ? "Hervat Timer" : "Pauzeer Timer")));
+        gui.setItem(31, createStyledItem(Material.REDSTONE_BLOCK, 2008, ChatColor.RED + "Stop Potje"));
+        gui.setItem(33, createStyledItem(Material.BARRIER, 1004, ChatColor.RED + "Sluiten"));
+
+        placeSelfHeadBottomRight(gui, p, 45);
+        p.openInventory(gui);
+    }
+
+    private void openAdminRolesOverviewGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 45, ChatColor.DARK_AQUA + "Admin - Spelers & Rollen");
+        fillLightBlueBackground(gui, 45);
+
+        int[] slots = {
+                10, 11, 12, 13, 14, 15, 16,
+                19, 20, 21, 22, 23, 24, 25,
+                28, 29, 30, 31, 32, 33, 34
+        };
+
+        List<UUID> allParticipants = new ArrayList<>();
+        allParticipants.addAll(playerColors.keySet());
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (!allParticipants.contains(online.getUniqueId())) {
+                allParticipants.add(online.getUniqueId());
+            }
+        }
+
+        int idx = 0;
+        for (UUID uuid : allParticipants) {
+            if (idx >= slots.length) break;
+            gui.setItem(slots[idx++], createAdminPlayerRoleHeadItem(uuid));
+        }
+
+        gui.setItem(39, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Admin"));
+        gui.setItem(41, createStyledItem(Material.BARRIER, 1004, ChatColor.RED + "Sluiten"));
+        placeSelfHeadBottomRight(gui, p, 45);
+        p.openInventory(gui);
+    }
+
+    private void openAdminPlayerActionsGUI(Player admin, UUID targetId) {
+        adminSelectedTarget.put(admin.getUniqueId(), targetId);
+        String targetName = getNameSafe(targetId);
+        Role role = playerRoles.get(targetId);
+        PlayerColor color = playerColors.get(targetId);
+
+        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_AQUA + "Admin Speler: " + targetName);
+        fillLightBlueBackground(gui, 36);
+
+        gui.setItem(4, createStyledItem(Material.PLAYER_HEAD, 2030,
+                ChatColor.AQUA + "" + ChatColor.BOLD + targetName,
+                ChatColor.GRAY + "Rol: " + (role != null ? role.getTeam().getColor() + role.getName() : "Geen"),
+                ChatColor.GRAY + "Kleur: " + (color != null ? color.getChatColor() + color.getDisplayName() : "Geen")));
+
+        gui.setItem(10, createStyledItem(Material.GOLDEN_APPLE, 2031,
+                ChatColor.GREEN + "" + ChatColor.BOLD + "Heal & Revive",
+                ChatColor.GRAY + "Maakt levend/survival, 20 HP, vol eten en haalt nacht-kill weg."));
+
+        gui.setItem(11, createStyledItem(Material.WITHER_SKELETON_SKULL, 2032,
+                ChatColor.RED + "" + ChatColor.BOLD + "Schakel Uit",
+                ChatColor.GRAY + "Elimineert deze speler direct en zet in spectator."));
+
+        gui.setItem(12, createStyledItem(Material.SHIELD, 2033,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Geef Bescherming",
+                ChatColor.GRAY + "Beschermt deze speler tegen 1 volgende aanval."));
+
+        gui.setItem(13, createStyledItem(Material.FEATHER, 2034,
+                ChatColor.YELLOW + "" + ChatColor.BOLD + "Toggle Sabotage",
+                ChatColor.GRAY + "Zet sabotage aan of uit voor deze speler."));
+
+        gui.setItem(14, createStyledItem(Material.COMMAND_BLOCK, 2035,
+                ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "Reroll Willekeurige Rol",
+                ChatColor.GRAY + "Geeft deze speler een nieuwe willekeurige rol."));
+
+        gui.setItem(15, createStyledItem(Material.ENDER_PEARL, 2036,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Teleporteer Naar Huis",
+                ChatColor.GRAY + "Teleporteert deze speler naar zijn/haar eigen kleurhuis."));
+
+        gui.setItem(16, createStyledItem(Material.COMPASS, 2037,
+                ChatColor.GREEN + "" + ChatColor.BOLD + "TP Speler Naar Mij",
+                ChatColor.GRAY + "Haalt deze speler naar jouw huidige locatie."));
+
+        gui.setItem(31, createStyledItem(Material.ARROW, 2020, ChatColor.AQUA + "Terug naar Spelers & Rollen"));
+        placeSelfHeadBottomRight(gui, admin, 36);
+        admin.openInventory(gui);
+    }
+
+    private void openAdminTimeFlowGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_AQUA + "Admin - Fases & Tijd");
+        fillLightBlueBackground(gui, 36);
+
+        gui.setItem(4, createStyledItem(Material.CLOCK, 2040,
+                ChatColor.AQUA + "Dag " + dayCounter + " | " + currentStage.getLabel(),
+                ChatColor.GRAY + "Resterend: " + secondsLeft + " seconden"));
+
+        gui.setItem(10, createStyledItem(Material.LIME_DYE, 2041, ChatColor.GREEN + "+30 Seconden"));
+        gui.setItem(11, createStyledItem(Material.PINK_DYE, 2042, ChatColor.RED + "-30 Seconden"));
+        gui.setItem(12, createStyledItem(Material.EMERALD, 2043, ChatColor.GREEN + "Dag +1"));
+        gui.setItem(13, createStyledItem(Material.COAL, 2044, ChatColor.YELLOW + "Dag -1"));
+        gui.setItem(14, createStyledItem(Material.OAK_DOOR, 2045, ChatColor.AQUA + "Terug naar Huis (30s)"));
+        gui.setItem(15, createStyledItem(Material.BELL, 2046, ChatColor.AQUA + "Volgende Fase Nu"));
+
+        gui.setItem(31, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Admin"));
+        placeSelfHeadBottomRight(gui, p, 36);
+        p.openInventory(gui);
+    }
+
+    private void openAdminWorldChatGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_AQUA + "Admin - Wereld & Chat");
+        fillLightBlueBackground(gui, 36);
+
+        gui.setItem(10, createStyledItem(Material.CAMPFIRE, 2050,
+                ChatColor.GOLD + "Alle Levende Spelers -> Kampvuur",
+                ChatColor.GRAY + "Teleporteert levende spelers naar jouw huidige plek/kampvuur."));
+
+        gui.setItem(11, createStyledItem(Material.OAK_DOOR, 2051,
+                ChatColor.AQUA + "Alle Levende Spelers -> Huis",
+                ChatColor.GRAY + "Stuurt elke levende speler naar zijn/haar kleurhuis."));
+
+        gui.setItem(12, createStyledItem(Material.PAPER, 2052,
+                ChatColor.YELLOW + (globalChatMuted ? "Unmute Globale Chat" : "Mute Globale Chat"),
+                ChatColor.GRAY + "Schakelt chat voor niet-admins aan of uit."));
+
+        gui.setItem(13, createStyledItem(Material.BLACK_WOOL, 2053,
+                ChatColor.DARK_GRAY + "Forceer Nacht Darkness & Namen Uit",
+                ChatColor.GRAY + "Past nachtzicht en verborgen nametags direct toe."));
+
+        gui.setItem(14, createStyledItem(Material.WHITE_WOOL, 2054,
+                ChatColor.WHITE + "Reset Darkness & Namen Aan",
+                ChatColor.GRAY + "Verwijdert darkness en zet nametags weer zichtbaar."));
+
+        gui.setItem(31, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Admin"));
+        placeSelfHeadBottomRight(gui, p, 36);
+        p.openInventory(gui);
+    }
+
+    private void openAdminEmergencyGUI(Player p) {
+        Inventory gui = Bukkit.createInventory(null, 36, ChatColor.DARK_AQUA + "Admin - Noodacties & Win");
+        fillLightBlueBackground(gui, 36);
+
+        gui.setItem(10, createStyledItem(Material.EMERALD_BLOCK, 2060,
+                ChatColor.GREEN + "" + ChatColor.BOLD + "Forceer Win: Team Goed",
+                ChatColor.GRAY + "Beëindigt het potje met winst voor Team Goed."));
+
+        gui.setItem(11, createStyledItem(Material.REDSTONE_BLOCK, 2061,
+                ChatColor.RED + "" + ChatColor.BOLD + "Forceer Win: Team Slecht",
+                ChatColor.GRAY + "Beëindigt het potje met winst voor Team Slecht."));
+
+        gui.setItem(12, createStyledItem(Material.IRON_SWORD, 2062,
+                ChatColor.GOLD + "" + ChatColor.BOLD + "Voer Verplichte Nachtkill Uit",
+                ChatColor.GRAY + "Kiest nu direct een willekeurig slachtoffer als wolven nog niet killden."));
+
+        gui.setItem(13, createStyledItem(Material.SPYGLASS, 2063,
+                ChatColor.AQUA + "" + ChatColor.BOLD + "Print Alle Rollen in Chat",
+                ChatColor.GRAY + "Stuurt een overzicht van alle spelers en rollen naar jou."));
+
+        gui.setItem(14, createStyledItem(Material.FIREWORK_ROCKET, 2064,
+                ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "Nieuw Potje Starten",
+                ChatColor.GRAY + "Deelt rollen & kleuren opnieuw uit en start Nacht 1."));
+
+        gui.setItem(31, createStyledItem(Material.ARROW, 1005, ChatColor.AQUA + "Terug naar Admin"));
+        placeSelfHeadBottomRight(gui, p, 36);
         p.openInventory(gui);
     }
 
@@ -1648,6 +2018,8 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         String title = ChatColor.stripColor(event.getView().getTitle());
         if (!title.startsWith("STAFF VS WOLVEN")
                 && !title.startsWith("Admin Control Panel")
+                && !title.startsWith("Admin -")
+                && !title.startsWith("Admin Speler:")
                 && !title.startsWith("Verdict:")
                 && !title.startsWith("Vermoord:")) {
             return;
@@ -1671,6 +2043,16 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             return;
         }
 
+        if (plainName.equals("Terug naar Admin")) {
+            if (isAdmin(p)) openAdminControlPanel(p);
+            return;
+        }
+
+        if (plainName.equals("Terug naar Spelers & Rollen")) {
+            if (isAdmin(p)) openAdminRolesOverviewGUI(p);
+            return;
+        }
+
         if (title.startsWith("Vermoord:")) {
             UUID targetId = pendingMurderConfirm.remove(p.getUniqueId());
             if (plainName.equals("JA")) {
@@ -1680,6 +2062,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                     return;
                 }
                 if (targetId == null) {
+                    p.closeInventory();
+                    return;
+                }
+                if (triggerBewakerTrapIfPresent(p, targetId)) {
                     p.closeInventory();
                     return;
                 }
@@ -1732,10 +2118,191 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             return;
         }
 
-        if (title.equals("Admin Control Panel")) {
-            if (!p.isOp() && !p.hasPermission("weerwolven.admin")) return;
+        if (title.equals("Admin - Spelers & Rollen")) {
+            if (!isAdmin(p)) return;
+            for (UUID uuid : playerColors.keySet()) {
+                if (getNameSafe(uuid).equalsIgnoreCase(plainName)) {
+                    openAdminPlayerActionsGUI(p, uuid);
+                    return;
+                }
+            }
+            for (Player online : Bukkit.getOnlinePlayers()) {
+                if (online.getName().equalsIgnoreCase(plainName)) {
+                    openAdminPlayerActionsGUI(p, online.getUniqueId());
+                    return;
+                }
+            }
+            return;
+        }
+
+        if (title.startsWith("Admin Speler:")) {
+            if (!isAdmin(p)) return;
+            UUID targetId = adminSelectedTarget.get(p.getUniqueId());
+            if (targetId == null) return;
+            Player targetOnline = Bukkit.getPlayer(targetId);
 
             switch (plainName) {
+                case "Heal & Revive" -> {
+                    adminHealAndRestorePlayer(p, targetId);
+                    openAdminPlayerActionsGUI(p, targetId);
+                }
+                case "Schakel Uit" -> {
+                    eliminatePlayer(targetId, "Uitgeschakeld door Admin", false);
+                    openAdminPlayerActionsGUI(p, targetId);
+                }
+                case "Geef Bescherming" -> {
+                    protectedPlayers.add(targetId);
+                    p.sendMessage(ChatColor.AQUA + "[ADMIN] " + getNameSafe(targetId) + " is nu beschermd tegen 1 aanval.");
+                    if (targetOnline != null) targetOnline.sendMessage(ChatColor.AQUA + "Je hebt bescherming gekregen van een Admin.");
+                    openAdminPlayerActionsGUI(p, targetId);
+                }
+                case "Toggle Sabotage" -> {
+                    if (sabotagedPlayers.contains(targetId)) {
+                        sabotagedPlayers.remove(targetId);
+                        p.sendMessage(ChatColor.AQUA + "[ADMIN] Sabotage verwijderd bij " + getNameSafe(targetId) + ".");
+                    } else {
+                        sabotagedPlayers.add(targetId);
+                        p.sendMessage(ChatColor.YELLOW + "[ADMIN] " + getNameSafe(targetId) + " is nu gesaboteerd.");
+                    }
+                    openAdminPlayerActionsGUI(p, targetId);
+                }
+                case "Reroll Willekeurige Rol" -> {
+                    Role[] allRoles = Role.values();
+                    Role newRole = allRoles[random.nextInt(allRoles.length)];
+                    playerRoles.put(targetId, newRole);
+                    p.sendMessage(ChatColor.AQUA + "[ADMIN] Nieuwe rol voor " + getNameSafe(targetId) + ": " + newRole.getName());
+                    if (targetOnline != null) {
+                        targetOnline.sendMessage(ChatColor.AQUA + "Jouw rol is aangepast door een Admin naar: "
+                                + newRole.getTeam().getColor() + newRole.getName());
+                    }
+                    openAdminPlayerActionsGUI(p, targetId);
+                }
+                case "Teleporteer Naar Huis" -> {
+                    PlayerColor c = playerColors.get(targetId);
+                    if (targetOnline != null && c != null) {
+                        targetOnline.teleport(c.toHouseLocation(getWeerwolvenWorld(targetOnline)));
+                        p.sendMessage(ChatColor.AQUA + "[ADMIN] " + targetOnline.getName() + " naar eigen huis geteleporteerd.");
+                    }
+                }
+                case "TP Speler Naar Mij" -> {
+                    if (targetOnline != null) {
+                        targetOnline.teleport(p.getLocation());
+                        p.sendMessage(ChatColor.AQUA + "[ADMIN] " + targetOnline.getName() + " naar jou geteleporteerd.");
+                    }
+                }
+            }
+            return;
+        }
+
+        if (title.equals("Admin - Fases & Tijd")) {
+            if (!isAdmin(p)) return;
+            switch (plainName) {
+                case "+30 Seconden" -> { secondsLeft += 30; p.sendMessage(ChatColor.AQUA + "[ADMIN] +30s toegevoegd."); openAdminTimeFlowGUI(p); }
+                case "-30 Seconden" -> { secondsLeft = Math.max(1, secondsLeft - 30); p.sendMessage(ChatColor.AQUA + "[ADMIN] -30s aangepast."); openAdminTimeFlowGUI(p); }
+                case "Dag +1" -> { dayCounter++; p.sendMessage(ChatColor.AQUA + "[ADMIN] Dag is nu " + dayCounter + "."); openAdminTimeFlowGUI(p); }
+                case "Dag -1" -> { dayCounter = Math.max(1, dayCounter - 1); p.sendMessage(ChatColor.AQUA + "[ADMIN] Dag is nu " + dayCounter + "."); openAdminTimeFlowGUI(p); }
+                case "Terug naar Huis (30s)" -> { if (gameActive) switchToReturnHomePhase(); openAdminTimeFlowGUI(p); }
+                case "Volgende Fase Nu" -> {
+                    if (gameActive) {
+                        secondsLeft = 1;
+                        p.sendMessage(ChatColor.AQUA + "[ADMIN] Schakelt door naar de volgende fase...");
+                    }
+                    openAdminTimeFlowGUI(p);
+                }
+            }
+            return;
+        }
+
+        if (title.equals("Admin - Wereld & Chat")) {
+            if (!isAdmin(p)) return;
+            switch (plainName) {
+                case "Alle Levende Spelers -> Kampvuur" -> {
+                    for (UUID id : alivePlayers) {
+                        Player pl = Bukkit.getPlayer(id);
+                        if (pl != null && !isPlayerEliminatedOrDead(pl)) pl.teleport(p.getLocation());
+                    }
+                    sendAliveMessage(ChatColor.AQUA + "Alle levende spelers zijn naar het kampvuur gebracht.");
+                }
+                case "Alle Levende Spelers -> Huis" -> {
+                    for (UUID id : alivePlayers) {
+                        Player pl = Bukkit.getPlayer(id);
+                        PlayerColor c = playerColors.get(id);
+                        if (pl != null && !isPlayerEliminatedOrDead(pl) && c != null) {
+                            pl.teleport(c.toHouseLocation(getWeerwolvenWorld(pl)));
+                        }
+                    }
+                    sendAliveMessage(ChatColor.AQUA + "Alle levende spelers zijn naar hun huis geteleporteerd.");
+                }
+                case "Mute Globale Chat", "Unmute Globale Chat" -> {
+                    globalChatMuted = !globalChatMuted;
+                    Bukkit.broadcastMessage(ChatColor.AQUA + (globalChatMuted
+                            ? "De chat is tijdelijk op mute gezet door een Admin."
+                            : "De chat is weer opengezet door een Admin."));
+                    openAdminWorldChatGUI(p);
+                }
+                case "Forceer Nacht Darkness & Namen Uit" -> {
+                    setNameTagsHidden(true);
+                    applyNightDarknessAndMusic();
+                    p.sendMessage(ChatColor.AQUA + "[ADMIN] Nacht darkness & verborgen namen toegepast.");
+                }
+                case "Reset Darkness & Namen Aan" -> {
+                    clearNightEffectsAndMusic();
+                    setNameTagsHidden(false);
+                    p.sendMessage(ChatColor.AQUA + "[ADMIN] Darkness verwijderd en namen weer zichtbaar.");
+                }
+            }
+            return;
+        }
+
+        if (title.equals("Admin - Noodacties & Win")) {
+            if (!isAdmin(p)) return;
+            switch (plainName) {
+                case "Forceer Win: Team Goed" -> { p.closeInventory(); endGame(ChatColor.GREEN + "Team Goed wint het potje (geforceerd door Admin)!"); }
+                case "Forceer Win: Team Slecht" -> { p.closeInventory(); endGame(ChatColor.RED + "Team Slecht wint het potje (geforceerd door Admin)!"); }
+                case "Voer Verplichte Nachtkill Uit" -> {
+                    wolfKilledThisNight = false;
+                    enforceMandatoryWolfKillIfNeeded();
+                    p.sendMessage(ChatColor.AQUA + "[ADMIN] Verplichte nachtkill uitgevoerd.");
+                }
+                case "Print Alle Rollen in Chat" -> {
+                    p.closeInventory();
+                    p.sendMessage(ChatColor.AQUA + "=== ALLE ROLLEN IN HET POTJE ===");
+                    for (UUID id : playerColors.keySet()) {
+                        Role r = playerRoles.get(id);
+                        PlayerColor c = playerColors.get(id);
+                        String status = alivePlayers.contains(id) && !nightKilledPlayers.contains(id) ? "Levend" : "Dood/Uit";
+                        p.sendMessage(ChatColor.WHITE + "- " + getNameSafe(id)
+                                + ChatColor.GRAY + " | Rol: " + (r != null ? r.getTeam().getColor() + r.getName() : "Geen")
+                                + ChatColor.GRAY + " | Kleur: " + (c != null ? c.getChatColor() + c.getDisplayName() : "Geen")
+                                + ChatColor.GRAY + " | " + status);
+                    }
+                }
+                case "Nieuw Potje Starten" -> { p.closeInventory(); startGame(p); }
+            }
+            return;
+        }
+
+        if (title.equals("Admin Control Panel")) {
+            if (!isAdmin(p)) return;
+
+            switch (plainName) {
+                case "Spelers & Rollen" -> openAdminRolesOverviewGUI(p);
+                case "Heal Alle Spelers" -> {
+                    for (UUID id : new HashSet<>(playerColors.keySet())) {
+                        adminHealAndRestorePlayer(p, id);
+                    }
+                    for (Player online : Bukkit.getOnlinePlayers()) {
+                        if (!playerColors.containsKey(online.getUniqueId())) {
+                            online.setGameMode(GameMode.SURVIVAL);
+                            online.setHealth(20.0);
+                            online.setFoodLevel(20);
+                        }
+                    }
+                    p.sendMessage(ChatColor.GREEN + "[ADMIN] Alle spelers zijn geheald & hersteld!");
+                }
+                case "Fases & Tijd Beheer" -> openAdminTimeFlowGUI(p);
+                case "Wereld, Huizen & Chat" -> openAdminWorldChatGUI(p);
+                case "Noodacties & Win" -> openAdminEmergencyGUI(p);
                 case "Start Nacht (3m)" -> { if (!gameActive) startGame(p); switchToNight(); openAdminControlPanel(p); }
                 case "Start Terug naar Huis (30s)" -> { if (gameActive) switchToReturnHomePhase(); openAdminControlPanel(p); }
                 case "Start Dag Kletsen (1,5m)" -> { if (!gameActive) startGame(p); switchToDayChatting(); openAdminControlPanel(p); }
@@ -1744,7 +2311,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 case "Start Stembus (15s)" -> { if (gameActive) startBallotWait(); openAdminControlPanel(p); }
                 case "Start Rechtbank Speech (2m)" -> { if (gameActive) startCourtSpeech(); openAdminControlPanel(p); }
                 case "Start Verdict Stemming" -> { if (gameActive) startVerdictVoting(); openAdminControlPanel(p); }
-                case "Bekijk Deelnemers" -> openPlayersGUI(p);
                 case "Hervat Timer", "Pauzeer Timer" -> { timerPaused = !timerPaused; openAdminControlPanel(p); }
                 case "Stop Potje" -> { p.closeInventory(); endGame(ChatColor.AQUA + "Potje gestopt door Admin."); }
             }
@@ -1778,6 +2344,12 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         if (!gameActive) return;
         Player sender = event.getPlayer();
         UUID senderId = sender.getUniqueId();
+
+        if (globalChatMuted && !isAdmin(sender)) {
+            event.setCancelled(true);
+            sender.sendMessage(ChatColor.RED + "De chat is momenteel gedempt door een Admin.");
+            return;
+        }
 
         if (sabotagedPlayers.contains(senderId)) {
             event.setCancelled(true);
