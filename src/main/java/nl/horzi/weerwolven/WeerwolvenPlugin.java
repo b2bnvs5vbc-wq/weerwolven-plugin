@@ -263,17 +263,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         return fallbackPlayer != null ? fallbackPlayer.getWorld() : Bukkit.getWorlds().get(0);
     }
 
-    private void sendMessageToWolves(String msg) {
-        for (UUID id : alivePlayers) {
-            if (isWolfRole(playerRoles.get(id))) {
-                Player wolf = Bukkit.getPlayer(id);
-                if (wolf != null && !isPlayerEliminatedOrDead(wolf)) {
-                    wolf.sendMessage(msg);
-                }
-            }
-        }
-    }
-
     private ItemStack createColoredLeatherPiece(Material material, PlayerColor color, String label) {
         ItemStack item = new ItemStack(material);
         ItemMeta rawMeta = item.getItemMeta();
@@ -370,7 +359,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         String colorName = color != null ? color.getDisplayName() : "Geen";
         String roleName = role != null ? role.getTeam().getColor() + role.getName() : ChatColor.GRAY + "Geen";
 
-        // TAB alleen vullen met doelwit of woord als die er daadwerkelijk is
         List<String> tabLines = new ArrayList<>();
         if (role == Role.KILLER && killerTargets.containsKey(id)) {
             tabLines.add(ChatColor.GOLD + "Doelwit: " + ChatColor.WHITE + getNameSafe(killerTargets.get(id)));
@@ -385,7 +373,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             p.setPlayerListHeaderFooter(String.join("\n", tabLines), "");
         }
 
-        // Sidebar scoreboard aan de rechterkant van het scherm
         Scoreboard board = playerScoreboards.computeIfAbsent(id, k -> Bukkit.getScoreboardManager().getNewScoreboard());
         Objective obj = board.getObjective("ww_sidebar");
         if (obj == null) {
@@ -526,7 +513,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
             return;
         }
 
-        // Creeper ontploft als een weerwolf hem killt -> weerwolf gaat ook dood
         if (targetRole == Role.CREEPER && wolf != null) {
             Location loc = target.getLocation();
             World world = loc.getWorld();
@@ -581,7 +567,10 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         if (p == null) return true;
         if (!gameActive) return false;
         UUID id = p.getUniqueId();
-        return !alivePlayers.contains(id) || nightKilledPlayers.contains(id) || p.getGameMode() == GameMode.SPECTATOR;
+        return !alivePlayers.contains(id)
+                || eliminatedPlayers.contains(id)
+                || nightKilledPlayers.contains(id)
+                || p.getGameMode() == GameMode.SPECTATOR;
     }
 
     private void sendAliveMessage(String message) {
@@ -1092,7 +1081,6 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
 
             p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.0f);
 
-            // Grote rol-titel + team-subtitel direct in beeld
             p.sendTitle(
                     role.getTeam().getColor() + "" + ChatColor.BOLD + role.getName().toUpperCase(),
                     role.getTeam().getColor() + "" + ChatColor.BOLD + role.getTeam().getLabel().toUpperCase(),
@@ -1228,9 +1216,18 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
         clearNightMusic();
         setNameTagsHidden(false);
 
-        for (UUID id : alivePlayers) {
+        List<UUID> activeChatPlayers = new ArrayList<>();
+        for (UUID id : new ArrayList<>(alivePlayers)) {
+            if (eliminatedPlayers.contains(id) || nightKilledPlayers.contains(id)) {
+                alivePlayers.remove(id);
+                continue;
+            }
             Player p = Bukkit.getPlayer(id);
-            if (p != null) p.getWorld().setTime(1000L);
+            if (p == null || !p.isOnline() || isPlayerEliminatedOrDead(p)) {
+                continue;
+            }
+            p.getWorld().setTime(1000L);
+            activeChatPlayers.add(id);
         }
 
         refreshAllHuds();
@@ -1243,19 +1240,21 @@ public class WeerwolvenPlugin extends JavaPlugin implements Listener, CommandExe
                 ChatColor.AQUA + "Ga in je groepje kletsen en zoek samen een bankje op!"
         );
 
-        List<UUID> shuffledAlive = new ArrayList<>(alivePlayers);
-        Collections.shuffle(shuffledAlive, random);
-        List<List<UUID>> groups = buildChatGroups(shuffledAlive);
+        Collections.shuffle(activeChatPlayers, random);
+        List<List<UUID>> groups = buildChatGroups(activeChatPlayers);
 
         for (List<UUID> group : groups) {
             for (UUID memberId : group) {
                 Player p = Bukkit.getPlayer(memberId);
-                if (p == null || isPlayerEliminatedOrDead(p)) continue;
+                if (p == null || !p.isOnline() || isPlayerEliminatedOrDead(p)) continue;
 
                 List<String> partnerNames = new ArrayList<>();
                 for (UUID otherId : group) {
                     if (!otherId.equals(memberId)) {
-                        partnerNames.add(getNameSafe(otherId));
+                        Player other = Bukkit.getPlayer(otherId);
+                        if (other != null && other.isOnline() && !isPlayerEliminatedOrDead(other)) {
+                            partnerNames.add(other.getName());
+                        }
                     }
                 }
 
